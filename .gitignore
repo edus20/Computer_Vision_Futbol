@@ -1,0 +1,22 @@
+venv/
+__pycache__/
+*.pyc
+
+# Carpetas locales: vídeos, imágenes, modelos y resultados.
+# Pueden contener a personas reconocibles o datos derivados de ellas: nunca se suben.
+data/
+models/
+outputs/
+
+# Por si algún archivo de este tipo acaba fuera de esas carpetas
+*.mp4
+*.webm
+*.avi
+*.mov
+*.mkv
+*.jpg
+*.jpeg
+*.png
+*.csv
+*.pt
+*.zip
