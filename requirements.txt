@@ -3,3 +3,4 @@ supervision==0.25.1
 opencv-python==4.11.0.86
 numpy==2.2.5
 scikit-learn==1.9.1
+openvino>=2024.0  # opcional: acelera la pasada del balón en CPU

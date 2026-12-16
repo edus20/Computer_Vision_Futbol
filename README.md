@@ -11,7 +11,8 @@ Computer_Vision_Futbol/
 │   ├── calibrar_campo.py     Calibración manual del campo (píxeles -> metros)
 │   ├── campo.py              Modelo del campo, homografía y seguimiento de la cámara
 │   ├── ball_trajectory.py    Trayectoria del balón a partir de las candidatas
-│   └── exportar_minimapa.py  Minimapa animado (GIF/MP4) sin personas reconocibles
+│   ├── unir_tracks.py        Une los trozos de track del mismo jugador (jugador_id)
+│   └── estadisticas.py       Distancia y velocidades a partir de posiciones en metros
 ├── models/                   Pesos YOLO (se descargan solos la primera vez)
 ├── data/                     Vídeos de entrada y sus calibraciones
 ├── outputs/
@@ -52,21 +53,21 @@ Todos los comandos se ejecutan desde la raíz del proyecto. Sustituye `data/mi_v
    ```
 
    Opciones útiles: `--start-seconds`, `--max-seconds`, `--imgsz`, `--clusters`, `--csv-dir`, `--model`.
+   El balón se busca en una pasada aparte a más resolución (`--ball-imgsz`, 1920 por defecto): a 960 px un balón en vídeo 4K ocupa 4-5 píxeles y el modelo no lo ve.
+
+   **Velocidad.** Todo corre en CPU. Por defecto:
+   - se analizan 30 frames por segundo (`--fps-proceso`; en un vídeo de 60 fps, uno de cada dos);
+   - la pasada del balón usa OpenVINO si está instalado (`pip install openvino`; `--motor pytorch` para no usarlo), unas 1,5-2 veces más rápido; el modelo se exporta una vez a `models/`;
+   - el vídeo anotado se escribe a 1920 px de ancho como mucho (`--ancho-salida`).
+
+   Al terminar, el detector muestra cuánto tiempo se ha ido en cada etapa. En 4K sigue siendo lento (decenas de veces la duración del vídeo en un portátil): grabar en 1080p ayuda mucho.
    Con calibración: `--lineas-campo` dibuja las líneas proyectadas (para revisar que no se desvían), `--sin-minimapa` quita el minimapa y `--margen-campo` ajusta cuántos metros fuera de las líneas sigue contando alguien como jugador.
 
 3. **Trayectoria del balón.** Lee `<nombre>_ball_candidates.csv` y escribe `<nombre>_ball_trajectory.csv` en la misma carpeta:
 
    ```powershell
-   python src/ball_trajectory.py --candidates outputs/csv/prueba_ball_candidates.csv --video data/mi_video.mp4 --out-video prueba_trayectoria.mp4
+   python src/ball_trajectory.py --candidates outputs/csv/prueba_ball_candidates.csv --calibracion data/mi_video_calibracion.json --video data/mi_video.mp4 --out-video prueba_trayectoria.mp4
    ```
-
-4. **Minimapa animado para compartir.** A partir de las posiciones en metros (requiere haber usado `--calibracion`):
-
-   ```powershell
-   python src/exportar_minimapa.py --detecciones outputs/csv/prueba_detecciones.csv --calibracion data/mi_video_calibracion.json
-   ```
-
-   Genera `outputs/videos/prueba_minimapa.gif` y `.mp4`. Solo dibuja el plano y puntos de colores, sin imágenes del vídeo.
 
 ## Archivos de salida (`outputs/csv/`)
 
@@ -75,7 +76,7 @@ Todos los comandos se ejecutan desde la raíz del proyecto. Sustituye `data/mi_v
 | `<nombre>_detecciones.csv` | Una fila por jugador y frame: track, equipo, caja y posición del balón. Con calibración, también la posición en metros (`campo_x_m`, `campo_y_m`) |
 | `<nombre>_tracks.csv` | Resumen por track: equipo, frames visto, duración. Con calibración, distancia recorrida y velocidad media y máxima |
 | `<nombre>_frames.csv` | Resumen por frame: jugadores por equipo y si se detectó el balón. Con calibración, estado de la homografía y personas descartadas por estar fuera del campo |
-| `<nombre>_ball_candidates.csv` | Todas las detecciones de balón (entrada de `ball_trajectory.py`) |
+| `<nombre>_ball_candidates.csv` | Todas las detecciones de balón (entrada de `ball_trajectory.py`). Con calibración, también su posición estabilizada (sin el movimiento de la cámara) |
 | `<nombre>_ball_trajectory.csv` | Trayectoria final del balón (detectada o interpolada) |
 
 Los CSV usan `;` como separador y coma decimal (se abren bien en Excel en español). El número de frame es siempre absoluto dentro del vídeo, aunque se use `--start-seconds`.
@@ -87,3 +88,23 @@ Los CSV usan `;` como separador y coma decimal (se abren bien en Excel en españ
 - La cámara puede girar y hacer zoom: el movimiento se sigue con flujo óptico sobre el césped y el fondo (sin jugadores ni rótulos sobreimpresos), y se re-ancla cada 15 frames a las vistas calibradas. Si la cámara se desplaza de sitio (no solo gira), hay que calibrar de nuevo.
 - La columna `homografía` de `_frames.csv` indica `anclado` (coincide con una vista calibrada), `seguimiento` (estimada desde el frame anterior), `perdido` (se reutiliza la última) o `sin_calibrar`.
 - Las velocidades se suavizan (~0,5 s) y se ignoran saltos de más de 40 km/h, que son errores de proyección.
+
+## Balón: cómo se elige la trayectoria
+
+1. `detector.py` guarda todas las candidatas a balón con confianza baja (0,05), no solo la mejor de cada frame.
+2. Con calibración, cada candidata se guarda también en coordenadas estabilizadas: las del primer frame calibrado, con el giro y el zoom de la cámara descontados. Los focos del estadio o las picas del campo, que el modelo confunde con el balón, se quedan quietos en esas coordenadas aunque la cámara se mueva.
+3. `ball_trajectory.py` elimina lo que está quieto mucho tiempo en esas coordenadas y, además, las luces lejanas: candidatas casi quietas en la imagen durante ~1 s cuya proyección cae fuera del campo (un balón parado en un saque no se elimina porque cae dentro). Después busca la secuencia de candidatas más coherente con la velocidad máxima del balón (programación dinámica). Los parámetros se ajustan solos a la resolución y los fps del vídeo.
+
+Revisión manual en 40 frames de un tramo de 20 s (uno cada 0,5 s) en vídeo 4K grabado de noche: el balón estaba bien localizado en 14 frames con el método anterior (960 px, sin estabilizar), en 34 con el actual analizando los 60 fps y en 30 analizando 30 fps (la opción por defecto, unas 2 veces más rápida). Es una muestra pequeña revisada a ojo, no una evaluación formal.
+
+## Identidad de jugadores: unir tracks
+
+El tracker pierde a un jugador cuando queda tapado o no se detecta durante medio segundo, y al reaparecer le da un ID nuevo: en un tramo de 20 s con unas 17 personas a la vista salían 139 tracks. Cambiar los parámetros de ByteTrack o descontar el movimiento de la cámara apenas cambia esto.
+
+Con calibración, `detector.py` llama al final a `unir_tracks.py`, que une el final de un track con el comienzo de otro si son del mismo equipo, el hueco es de menos de 2 s y el jugador pudo llegar corriendo de un sitio al otro. Si hay otra opción casi igual de buena (varios compañeros juntos), no une: es preferible un ID partido a uno mezclado. Añade la columna `jugador_id` a `_detecciones.csv` y escribe `<nombre>_jugadores.csv` con distancia y velocidades por jugador. También se puede ejecutar aparte:
+
+```
+python src/unir_tracks.py --detecciones outputs/csv/prueba_detecciones.csv
+```
+
+Resultado en ese tramo: 139 tracks -> 113 jugadores; revisando a ojo 26 uniones, unas 22 eran correctas. Sin esta prudencia se llegaba a 62, pero un tercio de las uniones mezclaba a jugadores distintos. Las estadísticas por jugador todavía no son fiables; las de equipo, sí. Para identificar a un jugador durante todo el partido hará falta apariencia (dorsal) además de posición.

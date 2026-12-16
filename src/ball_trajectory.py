@@ -3,14 +3,16 @@
 En vez de quedarse con la detección más confiable de cada frame (que en vídeo de poca calidad
 suele ser un falso positivo), elige la secuencia de candidatas más coherente en el tiempo:
 
-  1. Quita candidatas "estáticas" (marcas del campo, banderines...) que aparecen siempre en el mismo sitio.
+  1. Quita candidatas "estáticas" (focos, picas, marcas del campo...) que aparecen siempre en el mismo sitio.
+     Si detector.py se ejecutó con --calibracion, el CSV trae posiciones "estabilizadas" (sin el
+     movimiento de la cámara) y el filtro y la búsqueda funcionan aunque la cámara gire y haga zoom.
   2. Programación dinámica (tipo Viterbi): maximiza la confianza acumulada penalizando saltos
      mayores que la velocidad máxima plausible del balón. Un frame puede quedarse sin balón.
   3. Descarta tramos cortos o sin ninguna detección confiable (falsos positivos coherentes por casualidad).
   4. Interpola los huecos cortos dentro de cada tramo.
 
 Entrada:  <salida>_ball_candidates.csv (lo genera detector.py)
-Salida:   <salida>_ball_trajectory.csv  (frame;tiempo_s;x;y;conf;origen)
+Salida:   <salida>_ball_trajectory.csv  (frame;tiempo_s;x;y;conf;origen[;x_estab;y_estab])
 
 La trayectoria se guarda junto al CSV de candidatas (outputs/csv/) y el vídeo de revisión,
 si se pide con un nombre sin carpeta, en outputs/videos/.
@@ -26,6 +28,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 VIDEOS_OUT = ROOT / "outputs" / "videos"
@@ -39,27 +42,51 @@ def num(x: float, nd: int = 2) -> str:
     return f"{x:.{nd}f}".replace(".", ",")
 
 
-def read_candidates(path: str):
-    """Devuelve {frame: [(x, y, conf), ...]} y una estimación de los fps."""
+def read_candidates(path: str, usar_estab: bool = True, campo=(105.0, 68.0), margen: float = 3.0):
+    """Devuelve ({frame: [(x, y, conf, x_img, y_img, en_campo), ...]}, fps estimados, ancho de imagen, estabilizado).
+
+    (x, y) son las coordenadas con las que se razona: las estabilizadas si el CSV las trae (y
+    usar_estab), o las de la imagen si no. (x_img, y_img) son siempre las de la imagen, para dibujar.
+    en_campo: True/False si su proyección al suelo cae dentro/fuera del campo, None si no hay calibración.
+    """
     cands = defaultdict(list)
     last_frame, last_t = 0, 0.0
+    img_w = None
+    n_estab = n_total = 0
     with open(path, newline="", encoding="utf-8-sig") as f:
         for row in csv.DictReader(f, delimiter=";"):
             frame, t = int(row["frame"]), parse_float(row["tiempo_s"])
             if frame > last_frame:  # el último frame da la estimación de fps menos afectada por el redondeo
                 last_frame, last_t = frame, t
-            cands[frame].append((parse_float(row["x"]), parse_float(row["y"]), parse_float(row["conf"])))
+            xi, yi, conf = parse_float(row["x"]), parse_float(row["y"]), parse_float(row["conf"])
+            if row.get("img_w"):
+                img_w = int(row["img_w"])
+            n_total += 1
+            en_campo = None
+            if row.get("x_estab"):  # hay homografía en este frame
+                mx, my = row.get("campo_x_m"), row.get("campo_y_m")
+                en_campo = bool(mx and my and -margen <= parse_float(mx) <= campo[0] + margen
+                                and -margen <= parse_float(my) <= campo[1] + margen)
+            if usar_estab and row.get("x_estab"):
+                n_estab += 1
+                cands[frame].append((parse_float(row["x_estab"]), parse_float(row["y_estab"]), conf, xi, yi, en_campo))
+            elif not usar_estab or "x_estab" not in row:
+                cands[frame].append((xi, yi, conf, xi, yi, en_campo))
+            # con columna x_estab pero vacía: frame sin homografía, no se puede comparar con el resto
     fps = last_frame / last_t if last_frame > 0 and last_t > 0 else None
-    return cands, fps
+    return cands, fps, img_w, n_estab > 0 and n_estab >= 0.5 * n_total
 
 
-def remove_static(cands, n_frames: int, static_frames: int, cell: int = 8):
-    """Quita candidatas que aparecen en el mismo lugar durante muchísimos frames (no es el balón)."""
-    threshold = min(static_frames, int(0.5 * n_frames))
+def remove_static(cands, n_frames: int, static_frames: int, cell: int = 8, frac: float = 0.25, paso: int = 1):
+    """Quita candidatas que aparecen en el mismo lugar durante muchísimos frames (no es el balón).
+
+    paso: el detector analizó 1 de cada `paso` frames; los umbrales se cuentan en frames analizados.
+    """
+    threshold = max(3, min(static_frames, int(frac * n_frames)) // paso)
     counts = Counter()
     for frame_cands in cands.values():
         # una celda cuenta una vez por frame, aunque tenga varias candidatas
-        for c in {(int(x // cell), int(y // cell)) for x, y, _ in frame_cands}:
+        for c in {(int(cd[0] // cell), int(cd[1] // cell)) for cd in frame_cands}:
             counts[c] += 1
 
     def neighborhood(c):
@@ -76,20 +103,45 @@ def remove_static(cands, n_frames: int, static_frames: int, cell: int = 8):
     return cleaned, removed, centers
 
 
+def remove_fixed_lights(cands, fps: float, radio: float, ventana_s: float = 1.0, frac: float = 0.6, paso: int = 1):
+    """Quita luces y objetos lejanos: casi quietos EN LA IMAGEN durante ~1 s y fuera del campo.
+
+    Complementa a remove_static: los objetos muy lejanos (focos tras la valla, cerca del horizonte)
+    tienen coordenadas estabilizadas poco fiables, porque un error pequeño de calibración se amplifica
+    a esa distancia. Un balón parado (saque, falta) no se elimina: su proyección cae dentro del campo.
+    """
+    w = max(1, int(ventana_s * fps))
+    quitar = set()
+    for f, frame_cands in cands.items():
+        for k, cd in enumerate(frame_cands):
+            if cd[5] is not False:  # dentro del campo o sin calibración: no se toca
+                continue
+            vistos = sum(1 for g in range(f - w, f + w + 1)
+                         if any(math.hypot(cd[3] - o[3], cd[4] - o[4]) <= radio for o in cands.get(g, ())))
+            if vistos >= frac * (2 * w + 1) / paso:
+                quitar.add((f, k))
+    cleaned = {}
+    for f, frame_cands in cands.items():
+        keep = [cd for k, cd in enumerate(frame_cands) if (f, k) not in quitar]
+        if keep:
+            cleaned[f] = keep
+    return cleaned, len(quitar)
+
+
 def temporal_support(cands, vmax, look=5):
     """Candidatas con otra candidata compatible (alcanzable a velocidad <= vmax) en los siguientes frames."""
     supported = total = 0
     for f, frame_cands in cands.items():
-        for x, y, _ in frame_cands:
+        for x, y, *_ in frame_cands:
             total += 1
             if any(math.hypot(x - x2, y - y2) <= vmax * g
-                   for g in range(1, look + 1) for x2, y2, _ in cands.get(f + g, [])):
+                   for g in range(1, look + 1) for x2, y2, *_ in cands.get(f + g, [])):
                 supported += 1
     return supported, total
 
 
 def select_path(cands, f0, f1, vmax, w_move, reset_cost, miss_cost, max_gap):
-    """Programación dinámica. Nodo = (score, back, x, y, gap, conf, es_candidata).
+    """Programación dinámica. Nodo = (score, back, x, y, gap, conf, es_candidata, x_img, y_img).
 
     Cada frame tiene un nodo por candidata y un nodo "sin detección" que arrastra la última
     posición conocida (gap = frames transcurridos desde ella). Pasar de una posición a otra
@@ -101,9 +153,9 @@ def select_path(cands, f0, f1, vmax, w_move, reset_cost, miss_cost, max_gap):
         prev = layers[-1] if layers else None
         layer = []
 
-        for x, y, conf in cands.get(f, []):
+        for x, y, conf, xi, yi, *_ in cands.get(f, []):
             if prev is None:
-                layer.append((conf, None, x, y, 0, conf, True))
+                layer.append((conf, None, x, y, 0, conf, True, xi, yi))
                 continue
             # Empezar un tramo nuevo: gratis si no se conoce la posición anterior del balón (se perdió
             # hace más de max_gap frames); si no, es un salto imposible y cuesta reset_cost.
@@ -124,17 +176,17 @@ def select_path(cands, f0, f1, vmax, w_move, reset_cost, miss_cost, max_gap):
                 total = p[0] + conf - w_move * (d / reach) ** 2
                 if total > best[0]:
                     best = (total, k)
-            layer.append((best[0], best[1], x, y, 0, conf, True))
+            layer.append((best[0], best[1], x, y, 0, conf, True, xi, yi))
 
         # Nodo "sin detección": viene del mejor nodo anterior y arrastra su posición
         if prev is None:
-            layer.append((0.0, None, None, None, 0, 0.0, False))
+            layer.append((0.0, None, None, None, 0, 0.0, False, None, None))
         else:
             k_best = max(range(len(prev)), key=lambda k: prev[k][0])
             p = prev[k_best]
             gap = 1 if p[6] else p[4] + 1
             x, y = (p[2], p[3]) if gap <= max_gap else (None, None)
-            layer.append((p[0] - miss_cost, k_best, x, y, gap, 0.0, False))
+            layer.append((p[0] - miss_cost, k_best, x, y, gap, 0.0, False, None, None))
         layers.append(layer)
 
     # Retroceso desde el mejor nodo final
@@ -143,7 +195,7 @@ def select_path(cands, f0, f1, vmax, w_move, reset_cost, miss_cost, max_gap):
     for t in range(len(layers) - 1, -1, -1):
         node = layers[t][k]
         if node[6]:
-            chosen[t] = (node[2], node[3], node[5])
+            chosen[t] = (node[2], node[3], node[5], node[7], node[8])
         k = node[1]
         if k is None:
             break
@@ -154,31 +206,32 @@ def build_segments(chosen, f0, vmax, max_gap):
     """Agrupa los puntos elegidos en tramos continuos."""
     points = [(f0 + i, c) for i, c in enumerate(chosen) if c is not None]
     segments, current = [], []
-    for frame, (x, y, conf) in points:
+    for frame, (x, y, conf, xi, yi) in points:
         if current:
-            pf, (px, py, _) = current[-1]
+            pf, (px, py, *_) = current[-1]
             gap = frame - pf
             if gap > max_gap or math.hypot(x - px, y - py) > vmax * gap:
                 segments.append(current)
                 current = []
-        current.append((frame, (x, y, conf)))
+        current.append((frame, (x, y, conf, xi, yi)))
     if current:
         segments.append(current)
     return segments
 
 
 def interpolate(segment, interp_gap):
-    """Devuelve {frame: (x, y, conf, origen)} rellenando huecos cortos linealmente."""
+    """Devuelve {frame: (x_img, y_img, conf, origen, x, y)} rellenando huecos cortos linealmente."""
     out = {}
-    for (fa, (xa, ya, ca)), (fb, (xb, yb, cb)) in zip(segment, segment[1:]):
-        out[fa] = (xa, ya, ca, "detectado")
+    for (fa, (xa, ya, ca, ia, ja)), (fb, (xb, yb, cb, ib, jb)) in zip(segment, segment[1:]):
+        out[fa] = (ia, ja, ca, "detectado", xa, ya)
         gap = fb - fa
         if 1 < gap <= interp_gap:
             for g in range(1, gap):
                 a = g / gap
-                out[fa + g] = (xa + a * (xb - xa), ya + a * (yb - ya), 0.0, "interpolado")
-    fl, (xl, yl, cl) = segment[-1]
-    out[fl] = (xl, yl, cl, "detectado")
+                out[fa + g] = (ia + a * (ib - ia), ja + a * (jb - ja), 0.0, "interpolado",
+                               xa + a * (xb - xa), ya + a * (yb - ya))
+    fl, (xl, yl, cl, il, jl) = segment[-1]
+    out[fl] = (il, jl, cl, "detectado", xl, yl)
     return out
 
 
@@ -202,13 +255,13 @@ def render(video, out_video, f0, f1, cands, traj, fps, trail=20):
         ok, frame = cap.read()
         if not ok:
             break
-        for x, y, _ in cands.get(f, []):  # candidatas filtradas: puntos grises
+        for x, y in (cd[3:5] for cd in cands.get(f, [])):  # candidatas filtradas (en la imagen): puntos grises
             cv2.circle(frame, (int(x), int(y)), 3, (200, 200, 200), 1)
         pts = [traj[g] for g in range(f - trail, f + 1) if g in traj]
         for a, b in zip(pts, pts[1:]):
             cv2.line(frame, (int(a[0]), int(a[1])), (int(b[0]), int(b[1])), (0, 255, 255), 1)
         if f in traj:
-            x, y, _, origin = traj[f]
+            x, y, _, origin = traj[f][:4]
             color = (0, 255, 0) if origin == "detectado" else (0, 200, 255)
             cv2.circle(frame, (int(x), int(y)), 9, color, 2)
         writer.write(frame)
@@ -219,19 +272,44 @@ def render(video, out_video, f0, f1, cands, traj, fps, trail=20):
 
 
 def main(args):
-    raw, fps_est = read_candidates(args.candidates)
+    dims = (105.0, 68.0)
+    if args.calibracion:
+        from campo import cargar_calibracion
+        c = cargar_calibracion(args.calibracion, avisar=False)[0]
+        dims = (c.largo, c.ancho)
+    raw, fps_est, img_w, estab = read_candidates(args.candidates, usar_estab=not args.sin_estab, campo=dims)
     if not raw:
         raise SystemExit("El CSV no tiene candidatas.")
     fps = args.fps or fps_est or 30.0
+    # Parámetros por defecto escalados a la resolución y los fps del vídeo (calibrados en 854 px a 30 fps)
+    k_fps = fps / 30.0
+    if args.vmax is None:
+        args.vmax = (0.035 * img_w if img_w else 30.0) / k_fps
+    for nombre, base in (("max_gap", 15), ("interp_gap", 10), ("min_points", 5)):
+        if getattr(args, nombre) is None:
+            setattr(args, nombre, max(1, round(base * k_fps)))
+    static_frames = args.static_frames if args.static_frames is not None else int(10 * fps)
+    cell = max(8, int(img_w / 100)) if img_w else 8
+    print(f"Coordenadas: {'estabilizadas (cámara descontada)' if estab else 'de la imagen'} | vmax {args.vmax:.0f} px/frame"
+          f" | huecos hasta {args.max_gap} frames")
     f0, f1 = min(raw), max(raw)
     n_frames = f1 - f0 + 1
     n_raw = sum(len(v) for v in raw.values())
 
     # Línea base: la mejor candidata de cada frame con conf >= base_conf
-    baseline_frames = sum(1 for v in raw.values() if max(c for _, _, c in v) >= args.baseline_conf)
+    baseline_frames = sum(1 for v in raw.values() if max(cd[2] for cd in v) >= args.baseline_conf)
 
-    cands, removed, static_centers = remove_static(raw, n_frames, args.static_frames)
-    confs = sorted(c for v in cands.values() for _, _, c in v)
+    # Paso entre frames analizados (el detector puede saltarse frames con --fps-proceso)
+    difs = np.diff(sorted(raw))
+    paso = int(np.bincount(difs[difs > 0]).argmax()) if len(difs) and (difs > 0).any() else 1
+    if paso > 1:
+        print(f"El detector analizó 1 de cada {paso} frames")
+    cands, removed, static_centers = remove_static(raw, n_frames, static_frames, cell=cell, paso=paso)
+    luces = 0
+    if not args.sin_estab:
+        cands, luces = remove_fixed_lights(cands, fps, radio=0.006 * (img_w or 854), paso=paso)
+        print(f"Luces/objetos fijos fuera del campo eliminados: {luces} candidatas")
+    confs = sorted(cd[2] for v in cands.values() for cd in v)
     if confs:
         sup, tot = temporal_support(cands, args.vmax)
         print(f"Candidatas tras el filtro: {tot} | confianza mediana {confs[len(confs) // 2]:.2f}, "
@@ -243,7 +321,7 @@ def main(args):
 
     kept, dropped_points = [], 0
     for seg in segments:
-        if len(seg) >= args.min_points and max(c for _, (_, _, c) in seg) >= args.min_peak:
+        if len(seg) >= args.min_points and max(p[1][2] for p in seg) >= args.min_peak:
             kept.append(seg)
         else:
             dropped_points += len(seg)
@@ -261,10 +339,11 @@ def main(args):
     out_path = args.out or str(cand_path.with_name(stem + ".csv"))
     with open(out_path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
-        w.writerow(["frame", "tiempo_s", "x", "y", "conf", "origen"])
+        w.writerow(["frame", "tiempo_s", "x", "y", "conf", "origen"] + (["x_estab", "y_estab"] if estab else []))
         for frame in sorted(traj):
-            x, y, conf, origin = traj[frame]
-            w.writerow([frame, num(frame / fps), num(x, 1), num(y, 1), num(conf, 3), origin])
+            x, y, conf, origin, xe, ye = traj[frame]
+            w.writerow([frame, num(frame / fps), num(x, 1), num(y, 1), num(conf, 3), origin]
+                       + ([num(xe, 1), num(ye, 1)] if estab else []))
 
     detected = sum(1 for v in traj.values() if v[3] == "detectado")
     lens = sorted(len(s) for s in kept)
@@ -301,15 +380,17 @@ if __name__ == "__main__":
     ap.add_argument("--candidates", required=True, help="CSV *_ball_candidates.csv generado por detector.py")
     ap.add_argument("--out", default=None)
     ap.add_argument("--fps", type=float, default=None)
-    ap.add_argument("--vmax", type=float, default=30.0, help="Velocidad máxima plausible del balón (px/frame)")
+    ap.add_argument("--vmax", type=float, default=None, help="Velocidad máxima plausible del balón (px/frame). Por defecto, según resolución y fps")
     ap.add_argument("--w-move", type=float, default=1.0, help="Peso de la penalización por movimiento")
     ap.add_argument("--reset-cost", type=float, default=1.0, help="Coste de empezar un tramo nuevo (salto imposible)")
     ap.add_argument("--miss-cost", type=float, default=0.0, help="Coste de un frame sin balón")
-    ap.add_argument("--max-gap", type=int, default=15, help="Frames máximos sin detección dentro de un tramo")
-    ap.add_argument("--interp-gap", type=int, default=10, help="Huecos de hasta N frames se interpolan")
-    ap.add_argument("--min-points", type=int, default=5, help="Puntos mínimos para conservar un tramo")
+    ap.add_argument("--max-gap", type=int, default=None, help="Frames máximos sin detección dentro de un tramo (por defecto 0,5 s)")
+    ap.add_argument("--interp-gap", type=int, default=None, help="Huecos de hasta N frames se interpolan (por defecto 0,33 s)")
+    ap.add_argument("--min-points", type=int, default=None, help="Puntos mínimos para conservar un tramo (por defecto 5 a 30 fps)")
     ap.add_argument("--min-peak", type=float, default=0.15, help="Un tramo necesita al menos una detección con esta confianza")
-    ap.add_argument("--static-frames", type=int, default=300, help="Candidatas en el mismo sitio durante N frames se consideran fijas")
+    ap.add_argument("--static-frames", type=int, default=None, help="Candidatas en el mismo sitio durante N frames se consideran fijas (por defecto 10 s, o 1/4 del tramo si es más corto)")
+    ap.add_argument("--calibracion", default=None, help="JSON de calibración, para las medidas del campo (por defecto 105 x 68 m)")
+    ap.add_argument("--sin-estab", action="store_true", help="Ignorar las coordenadas estabilizadas (para comparar con el método anterior)")
     ap.add_argument("--baseline-conf", type=float, default=0.10, help="Umbral de la línea base (solo para comparar)")
     ap.add_argument("--video", default=None)
     ap.add_argument("--out-video", default=None)

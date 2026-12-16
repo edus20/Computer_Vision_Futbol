@@ -16,6 +16,7 @@ Uso (desde la raíz del proyecto):
 import argparse
 import csv
 import os
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -25,6 +26,7 @@ import supervision as sv
 from sklearn.cluster import KMeans
 from ultralytics import YOLO
 
+from estadisticas import track_stats
 from campo import PlanoCampo, SeguidorCamara, cargar_calibracion, dibujar_lineas_en_imagen, mascara_rotulos, proyectar
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -94,42 +96,55 @@ def fit_team_model(model, source, imgsz, conf, start, end, sample_stride, n_clus
     return kmeans, cluster_to_role
 
 TEAM_NAMES = {0: "equipo_0", 1: "equipo_1", OTHER: "otros"}
-TEAM_COLORS_BGR = {0: (255, 191, 0), 1: (147, 20, 255), OTHER: (0, 215, 255)}  # mismos colores que la paleta del vídeo
-VEL_MAX_MS = 11.0  # ~40 km/h: por encima es un error de proyección, no un sprint
 
+
+def cargar_modelo(path: str, motor: str, imgsz: int, video_wh):
+    """YOLO con PyTorch o, si motor lo permite, exportado a OpenVINO (unas 2 veces más rápido en CPU a 1920 px).
+
+    El modelo OpenVINO tiene un tamaño de entrada fijo, el del vídeo escalado a imgsz; se exporta una vez
+    y se guarda junto al .pt (models/<nombre>_<alto>x<ancho>_openvino_model/).
+    """
+    if motor == "auto":
+        try:
+            import openvino  # noqa: F401
+            motor = "openvino"
+        except ImportError:
+            motor = "pytorch"
+    if motor == "pytorch" or not path.endswith(".pt"):
+        return YOLO(path), "pytorch"
+    w, h = video_wh
+    escala = imgsz / max(w, h)
+    hw = (int(np.ceil(h * escala / 32) * 32), int(np.ceil(w * escala / 32) * 32))
+    destino = Path(path).with_name(f"{Path(path).stem}_{hw[0]}x{hw[1]}_openvino_model")
+    if not destino.exists():
+        print(f"Exportando {Path(path).name} a OpenVINO ({hw[1]}x{hw[0]}), solo la primera vez...")
+        import shutil
+        exportado = YOLO(path).export(format="openvino", imgsz=hw, half=False, verbose=False)
+        shutil.move(exportado, destino)
+    return YOLO(str(destino), task="detect"), "openvino"
+
+
+class Cronometro:
+    """Acumula el tiempo de cada etapa (vueltas): lap("x") suma el tiempo desde la vuelta anterior a "x"."""
+
+    def __init__(self):
+        self.t = defaultdict(float)
+        self.last = time.perf_counter()
+
+    def lap(self, etapa):
+        now = time.perf_counter()
+        self.t[etapa] += now - self.last
+        self.last = now
+
+    def resumen(self, n_frames, fps_video):
+        total = sum(self.t.values())
+        print(f"Tiempo total {total / 60:.1f} min para {n_frames} frames "
+              f"({total / max(1, n_frames) * 1000:.0f} ms por frame procesado, {total / max(1e-9, n_frames / fps_video):.1f}x la duración del vídeo)")
+        for k, v in sorted(self.t.items(), key=lambda kv: -kv[1]):
+            print(f"  {k:24s} {v:7.1f} s  {v / total:5.1%}")
+TEAM_COLORS_BGR = {0: (255, 191, 0), 1: (147, 20, 255), OTHER: (0, 215, 255)}  # mismos colores que la paleta del vídeo
 def _vacio(v, nd=2):
     return "" if v is None or not np.isfinite(v) else _num(v, nd)
-
-
-def track_stats(points, fps):
-    """Distancia (m), velocidad media y máxima (km/h) de un track a partir de sus posiciones en el campo.
-
-    points: lista de (frame, x_m, y_m). Se suaviza con una media móvil de ~0,5 s para quitar el
-    temblor de las cajas, y se ignoran los saltos imposibles (errores de proyección).
-    """
-    pts = sorted(p for p in points if np.isfinite(p[1]) and np.isfinite(p[2]))
-    if len(pts) < 3:
-        return None, None, None
-    f = np.array([p[0] for p in pts]); xy = np.array([p[1:] for p in pts])
-    k = max(1, int(fps * 0.5))
-    ker = np.ones(k) / k
-    if len(xy) > k:
-        pad = np.pad(xy, ((k // 2, k - 1 - k // 2), (0, 0)), mode="edge")
-        xy = np.stack([np.convolve(pad[:, j], ker, mode="valid") for j in range(2)], 1)
-    dt = np.diff(f) / fps
-    d = np.hypot(*np.diff(xy, axis=0).T)
-    ok = (dt > 0) & (dt <= 0.2) & (d / np.maximum(dt, 1e-9) <= VEL_MAX_MS)
-    if not ok.any():
-        return None, None, None
-    dist = float(d[ok].sum())
-    v_media = dist / float(dt[ok].sum()) * 3.6
-    # velocidad máxima: percentil 95 de la velocidad en ventanas de ~1 s (robusta a picos)
-    w = max(1, int(fps))
-    vs = [np.hypot(*(xy[i + w] - xy[i])) / ((f[i + w] - f[i]) / fps) * 3.6
-          for i in range(0, len(xy) - w) if (f[i + w] - f[i]) <= 1.5 * w]
-    vs = [v for v in vs if v <= VEL_MAX_MS * 3.6]
-    v_max = float(np.percentile(vs, 95)) if vs else None
-    return dist, v_media, v_max
 
 
 def draw_minimap(frame, plano: PlanoCampo, players_m, teams, ball_m, H, alpha=0.75):
@@ -163,7 +178,7 @@ def draw_minimap(frame, plano: PlanoCampo, players_m, teams, ball_m, H, alpha=0.
 def _num(x, nd=2):
     return f"{x:.{nd}f}".replace(".", ",")
 
-def save_tables(target, rows, frame_info, final_team, fps, ball_candidates=None, csv_dir=CSV_OUT, con_campo=False):
+def save_tables(target, rows, frame_info, final_team, fps, ball_candidates=None, csv_dir=CSV_OUT, con_campo=False, paso=1):
     os.makedirs(csv_dir, exist_ok=True)
     stem = os.path.join(csv_dir, Path(target).stem)
 
@@ -191,9 +206,9 @@ def save_tables(target, rows, frame_info, final_team, fps, ball_candidates=None,
             cab += ["distancia_m", "velocidad_media_kmh", "velocidad_max_kmh"]
         w.writerow(cab)
         for tid, fr in sorted(tracks.items()):
-            fila = [tid, TEAM_NAMES[final_team.get(tid, OTHER)], len(fr), min(fr), max(fr), _num(len(fr) / fps)]
+            fila = [tid, TEAM_NAMES[final_team.get(tid, OTHER)], len(fr), min(fr), max(fr), _num(len(fr) * paso / fps)]
             if con_campo:
-                dist, vm, vx = track_stats(positions[tid], fps)
+                dist, vm, vx = track_stats(positions[tid], fps, paso)
                 fila += [_vacio(dist, 1), _vacio(vm, 1), _vacio(vx, 1)]
             w.writerow(fila)
 
@@ -216,9 +231,13 @@ def save_tables(target, rows, frame_info, final_team, fps, ball_candidates=None,
     if ball_candidates:
         with open(f"{stem}_ball_candidates.csv", "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f, delimiter=";")
-            w.writerow(["frame", "tiempo_s", "x", "y", "ancho", "alto", "conf"])
-            for frame_i, t, cx, cy, bw, bh, bconf in ball_candidates:
-                w.writerow([frame_i, _num(t), _num(cx, 1), _num(cy, 1), _num(bw, 1), _num(bh, 1), _num(bconf, 3)])
+            # x_estab/y_estab: posición con el movimiento de la cámara descontado (coordenadas del primer
+            # frame calibrado). Lo que está quieto en el mundo (focos, picas) queda quieto ahí.
+            w.writerow(["frame", "tiempo_s", "x", "y", "ancho", "alto", "conf", "img_w", "img_h",
+                        "x_estab", "y_estab", "campo_x_m", "campo_y_m"])
+            for frame_i, t, cx, cy, bw, bh, bconf, iw, ih, ex, ey, mx, my in ball_candidates:
+                w.writerow([frame_i, _num(t), _num(cx, 1), _num(cy, 1), _num(bw, 1), _num(bh, 1), _num(bconf, 3), iw, ih,
+                            _vacio(ex, 1), _vacio(ey, 1), _vacio(mx), _vacio(my)])
 
     ball_rate = sum(fi[2] for fi in frame_info) / max(1, len(frame_info))
 
@@ -228,34 +247,51 @@ def save_tables(target, rows, frame_info, final_team, fps, ball_candidates=None,
     print(f"Tracks creados: {len(tracks)} | Balón detectado en {ball_rate:.0%} de los frames")
 
 
-def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max_seconds: float | None, sample_stride, n_clusters, ball_model_path=None, ball_conf=0.10, ball_imgsz=1280, start_seconds=0.0, csv_dir=CSV_OUT,
-         calibracion=None, margen_campo=3.0, minimapa=True, lineas_campo=False):
+def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max_seconds: float | None, sample_stride, n_clusters, ball_model_path=None, ball_conf=0.05, ball_imgsz=1920, start_seconds=0.0, csv_dir=CSV_OUT,
+         calibracion=None, margen_campo=3.0, minimapa=True, lineas_campo=False, ball_stride=1,
+         fps_proceso=30.0, motor="auto", ancho_salida=1920):
     # Un nombre sin carpeta ("salida.mp4") va a outputs/videos/; una ruta con carpeta se respeta
     if os.path.dirname(target) == "":
         target = str(VIDEOS_OUT / target)
     os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
     model = YOLO(model_name)
-    ball_model = YOLO(ball_model_path) if ball_model_path else None
     info = sv.VideoInfo.from_video_path(source)
     start = int(info.fps * start_seconds)
     end = start + int(info.fps * max_seconds) if max_seconds else None
     total = (end if end else info.total_frames) - start
+    # El balón ocupa pocos píxeles: se busca en una pasada propia a más resolución que los jugadores,
+    # pero sin ampliar por encima del tamaño real del vídeo (no aporta detalle y cuesta tiempo)
+    ball_imgsz = min(ball_imgsz, int(np.ceil(max(info.width, info.height) / 32) * 32))
+    ball_detector, motor_balon = cargar_modelo(ball_model_path or model_name, motor, ball_imgsz, info.resolution_wh)
+    ball_classes = None if ball_model_path else [SPORTS_BALL]
+    # Procesar 1 de cada `paso` frames: a 60 fps, 30 bastan para seguir jugadores y balón y cuesta la mitad
+    paso = max(1, round(info.fps / fps_proceso)) if fps_proceso else 1
+    fps_ef = info.fps / paso
+    # El vídeo anotado se escribe como mucho a ancho_salida px: escribir en 4K es lento y pesa mucho
+    escala_salida = min(1.0, ancho_salida / info.width) if ancho_salida else 1.0
+    out_wh = (int(info.width * escala_salida) // 2 * 2, int(info.height * escala_salida) // 2 * 2)
+    info_salida = sv.VideoInfo(width=out_wh[0], height=out_wh[1], fps=fps_ef, total_frames=None)
+    print(f"Procesando {fps_ef:.0f} de {info.fps:.0f} fps | balón con {motor_balon} a {ball_imgsz} px | vídeo de salida {out_wh[0]}x{out_wh[1]}")
 
+    crono = Cronometro()
     print("Pasada 1/2: aprendiendo los colores de los equipos...")
     kmeans, cluster_to_role = fit_team_model(model, source, imgsz, conf, start, end, sample_stride, n_clusters)
+    crono.lap("pasada 1 (colores)")
 
     seguidor = plano = campo = None
     if calibracion:
         campo, vistas = cargar_calibracion(calibracion)
         mascara = mascara_rotulos(source, start, end)
+        crono.lap("máscara de rótulos")
         if mascara is not None and (mascara == 0).any():
             print(f"Rótulos fijos detectados ({(mascara == 0).mean():.0%} de la imagen): se ignoran para seguir la cámara")
         seguidor = SeguidorCamara(source, vistas, info.resolution_wh, mascara_fija=mascara)
         plano = PlanoCampo(campo, ancho_px=int(info.width * 0.28), fondo=(40, 110, 40))
         print(f"Calibración: campo {campo.largo} x {campo.ancho} m, {len(seguidor.claves)} vista(s) de referencia")
+        crono.lap("carga de vistas calibradas")
 
     print("Pasada 2/2: tracking + asignación de equipos...")
-    tracker = sv.ByteTrack(frame_rate=int(info.fps), lost_track_buffer=90, minimum_matching_threshold=0.8, track_activation_threshold=0.25)
+    tracker = sv.ByteTrack(frame_rate=max(1, round(fps_ef)), lost_track_buffer=90, minimum_matching_threshold=0.8, track_activation_threshold=0.25)
     votes: dict[int, Counter] = defaultdict(Counter)
 
     palette = sv.ColorPalette.from_hex(["#00BFFF", "#FF1493", "#FFD700"])
@@ -265,13 +301,17 @@ def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max
 
     rows = []
     frame_info = []
-    ball_candidates = []  # Lista para almacenar candidatas a balón si se desea guardar
+    ball_candidates = []  # Todas las candidatas a balón, para ball_trajectory.py
+    H_ref = H_ref_inv = None  # homografía del primer frame calibrado (referencia para estabilizar)
 
-    frames = sv.get_video_frames_generator(source, start=start, end=end)
-    with sv.VideoSink(target, info) as sink:
+    frames = sv.get_video_frames_generator(source, stride=paso, start=start, end=end)
+    with sv.VideoSink(target, info_salida) as sink:
+        crono.lap("otros")
         for i, frame in enumerate(frames):
+            crono.lap("decodificar vídeo")
             result = model(frame, imgsz=imgsz, conf=conf, verbose=False)[0]
             detections = sv.Detections.from_ultralytics(result)
+            crono.lap("detectar personas")
 
             players = detections[detections.class_id == PERSON]
 
@@ -281,6 +321,7 @@ def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max
                 H = seguidor.actualizar(frame, players.xyxy)
                 estado = seguidor.estado if H is not None else "sin_calibrar"
                 vista = seguidor.vista
+                crono.lap("seguir cámara")
             if H is not None and len(players):
                 feet = proyectar(H, players.get_anchors_coordinates(sv.Position.BOTTOM_CENTER))
                 dentro = (np.isfinite(feet).all(1)
@@ -290,21 +331,34 @@ def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max
                 players = players[dentro]  # público, banquillos... no son jugadores
 
             players = tracker.update_with_detections(players)
+            crono.lap("tracking")
             players_m = (proyectar(H, players.get_anchors_coordinates(sv.Position.BOTTOM_CENTER))
                          if H is not None and len(players) else np.full((len(players), 2), np.nan))
 
             # Número de frame absoluto dentro del vídeo (coincide en todos los CSV aunque se use --start-seconds)
-            frame_idx = start + i
+            frame_idx = start + i * paso
             t_s = frame_idx / info.fps
 
-            if ball_model:
-                ball_result = ball_model(frame, imgsz=ball_imgsz, conf=ball_conf, verbose=False)[0]
+            if i % ball_stride == 0:
+                ball_result = ball_detector(frame, imgsz=ball_imgsz, conf=ball_conf, classes=ball_classes, verbose=False)[0]
                 ball = sv.Detections.from_ultralytics(ball_result)
             else:
-                ball = detections[detections.class_id == SPORTS_BALL]
-            # Guardar TODAS las candidatas (de cualquiera de los dos modelos) para ball_trajectory.py
-            for (bx1, by1, bx2, by2), bconf in zip(ball.xyxy, ball.confidence):
-                ball_candidates.append((frame_idx, t_s, (bx1 + bx2) / 2, (by1 + by2) / 2, bx2 - bx1, by2 - by1, float(bconf)))
+                ball = sv.Detections.empty()
+            crono.lap("detectar balón")
+            # Guardar TODAS las candidatas para ball_trajectory.py, que elige la secuencia coherente
+            if len(ball):
+                centros = ball.get_anchors_coordinates(sv.Position.CENTER)
+                if H is not None:
+                    if H_ref is None:
+                        H_ref_inv = np.linalg.inv(H)
+                        H_ref = H
+                    estab = proyectar(H_ref_inv @ H, centros)
+                    suelo = proyectar(H, ball.get_anchors_coordinates(sv.Position.BOTTOM_CENTER))
+                else:
+                    estab = suelo = np.full((len(ball), 2), np.nan)
+                for (bx1, by1, bx2, by2), bconf, (ex, ey), (mx, my) in zip(ball.xyxy, ball.confidence, estab, suelo):
+                    ball_candidates.append((frame_idx, t_s, (bx1 + bx2) / 2, (by1 + by2) / 2, bx2 - bx1, by2 - by1, float(bconf),
+                                            info.width, info.height, ex, ey, mx, my))
             if len(ball) > 1:
                 ball = ball[[ball.confidence.argmax()]]  # Solo nos quedamos con la detección más confiable del balón
 
@@ -318,6 +372,7 @@ def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max
                 teams.append(votes[int(track_id)].most_common(1)[0][0] if votes[int(track_id)] else OTHER)
 
             players.class_id = np.array(teams, dtype=int)
+            crono.lap("equipos (color)")
             ball_m = None
             if len(ball):
                 bx, by = (int(v) for v in ball.get_anchors_coordinates(sv.Position.CENTER)[0])
@@ -333,6 +388,7 @@ def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max
                 rows.append((frame_idx, t_s, int(track_id), team, x1, y1, x2, y2, bx, by, px, py, bmx, bmy))
             labels = [f"#{t} " + ("Otro" if team == OTHER else f"E{team}") for t, team in zip(players.tracker_id, teams)]
 
+            crono.lap("otros")
             annotated = frame.copy()
             annotated = player_annotator.annotate(annotated, players)
             annotated = label_annotator.annotate(annotated, players, labels=labels)
@@ -342,12 +398,20 @@ def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max
                     dibujar_lineas_en_imagen(annotated, H, campo, (255, 0, 255), max(1, round(info.width / 1280)))
                 if minimapa:
                     draw_minimap(annotated, plano, players_m, teams, ball_m, H)
+            if escala_salida < 1:
+                annotated = cv2.resize(annotated, out_wh, interpolation=cv2.INTER_AREA)
+            crono.lap("dibujar")
             sink.write_frame(annotated)
+            crono.lap("escribir vídeo")
 
             if i % 25 == 0:
-                print(f"Frame {i}/{total}")
+                print(f"Frame {i * paso}/{total}")
     final_team = {tid: v.most_common(1)[0][0] for tid, v in votes.items() if v}
-    save_tables(target, rows, frame_info, final_team, info.fps, ball_candidates, csv_dir, con_campo=seguidor is not None)
+    save_tables(target, rows, frame_info, final_team, info.fps, ball_candidates, csv_dir, con_campo=seguidor is not None, paso=paso)
+    if seguidor:
+        # Une los trozos de track del mismo jugador (en metros): añade jugador_id y <nombre>_jugadores.csv
+        from unir_tracks import procesar_csv
+        procesar_csv(os.path.join(csv_dir, Path(target).stem + "_detecciones.csv"))
     if seguidor:
         estados = Counter(fi[3] for fi in frame_info)
         print("Homografía por frame: " + ", ".join(f"{k} {v / len(frame_info):.0%}" for k, v in estados.most_common()))
@@ -356,6 +420,8 @@ def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max
         print(f"Personas descartadas por estar fuera del campo: {sum(fi[5] for fi in frame_info)} detecciones")
     final = Counter(final_team.values())
     print(f"Tracks por equipo (0/1 = equipos, 2 = otros): {dict(final)}")
+    crono.lap("otros")
+    crono.resumen(len(frame_info), fps_ef)
     print(f"Listo: {target}")
 
 if __name__ == "__main__":
@@ -370,8 +436,12 @@ if __name__ == "__main__":
     parser.add_argument("--clusters", type=int, default=3, help="Clusters de color: 2 equipos + N-2 para árbitros/porteros")
     parser.add_argument("--start-seconds", type=float, default=0.0, help="Comenzar el procesamiento después de N segundos")
     parser.add_argument("--ball-model", default=None, help="Modelo propio para detectar el balón.")
-    parser.add_argument("--ball-conf", type=float, default=0.10, help="Umbral de confiaza del modelo de detección del balón.")
-    parser.add_argument("--ball-imgsz", type=int, default=1280, help="Tamaño de inferencia del modelo de detección del balón.")
+    parser.add_argument("--ball-conf", type=float, default=0.05, help="Umbral de confianza para las candidatas a balón (bajo: ball_trajectory.py filtra después)")
+    parser.add_argument("--ball-imgsz", type=int, default=1920, help="Tamaño de inferencia para el balón (1920 va bien en 4K; 960 es 4 veces más rápido pero lo pierde)")
+    parser.add_argument("--ball-stride", type=int, default=1, help="Buscar el balón 1 de cada N frames procesados")
+    parser.add_argument("--fps-proceso", type=float, default=30.0, help="Frames por segundo a analizar (en vídeos de 50-60 fps se salta 1 de cada 2). 0 = todos")
+    parser.add_argument("--motor", choices=["auto", "openvino", "pytorch"], default="auto", help="Motor para la pasada del balón (auto: OpenVINO si está instalado)")
+    parser.add_argument("--ancho-salida", type=int, default=1920, help="Ancho máximo del vídeo anotado (0 = el del original)")
     parser.add_argument("--csv-dir", default=str(CSV_OUT), help="Carpeta donde guardar las tablas CSV")
     parser.add_argument("--calibracion", default=None, help="JSON de calibrar_campo.py: activa las coordenadas en metros")
     parser.add_argument("--margen-campo", type=float, default=3.0, help="Metros fuera de las líneas en los que una persona aún cuenta como jugador")
@@ -380,4 +450,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     main(args.source, args.target, args.model, args.conf, args.imgsz, args.max_seconds, args.sample_stride, args.clusters, args.ball_model, args.ball_conf, args.ball_imgsz, args.start_seconds, args.csv_dir,
-         args.calibracion, args.margen_campo, not args.sin_minimapa, args.lineas_campo)
+         args.calibracion, args.margen_campo, not args.sin_minimapa, args.lineas_campo, args.ball_stride,
+         args.fps_proceso, args.motor, args.ancho_salida)
