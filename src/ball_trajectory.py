@@ -12,7 +12,7 @@ suele ser un falso positivo), elige la secuencia de candidatas más coherente en
   4. Interpola los huecos cortos dentro de cada tramo.
 
 Entrada:  <salida>_ball_candidates.csv (lo genera detector.py)
-Salida:   <salida>_ball_trajectory.csv  (frame;tiempo_s;x;y;conf;origen[;x_estab;y_estab])
+Salida:   <salida>_ball_trajectory.csv  (frame;tiempo_s;x;y;conf;origen[;x_estab;y_estab][;campo_x_m;campo_y_m])
 
 La trayectoria se guarda junto al CSV de candidatas (outputs/csv/) y el vídeo de revisión,
 si se pide con un nombre sin carpeta, en outputs/videos/.
@@ -43,11 +43,12 @@ def num(x: float, nd: int = 2) -> str:
 
 
 def read_candidates(path: str, usar_estab: bool = True, campo=(105.0, 68.0), margen: float = 3.0):
-    """Devuelve ({frame: [(x, y, conf, x_img, y_img, en_campo), ...]}, fps estimados, ancho de imagen, estabilizado).
+    """Devuelve ({frame: [(x, y, conf, x_img, y_img, en_campo, x_m, y_m), ...]}, fps, ancho de imagen, estabilizado).
 
     (x, y) son las coordenadas con las que se razona: las estabilizadas si el CSV las trae (y
     usar_estab), o las de la imagen si no. (x_img, y_img) son siempre las de la imagen, para dibujar.
     en_campo: True/False si su proyección al suelo cae dentro/fuera del campo, None si no hay calibración.
+    (x_m, y_m): esa proyección en metros (None si no hay calibración).
     """
     cands = defaultdict(list)
     last_frame, last_t = 0, 0.0
@@ -62,16 +63,18 @@ def read_candidates(path: str, usar_estab: bool = True, campo=(105.0, 68.0), mar
             if row.get("img_w"):
                 img_w = int(row["img_w"])
             n_total += 1
-            en_campo = None
+            en_campo = xm = ym = None
             if row.get("x_estab"):  # hay homografía en este frame
                 mx, my = row.get("campo_x_m"), row.get("campo_y_m")
-                en_campo = bool(mx and my and -margen <= parse_float(mx) <= campo[0] + margen
-                                and -margen <= parse_float(my) <= campo[1] + margen)
+                if mx and my:
+                    xm, ym = parse_float(mx), parse_float(my)
+                en_campo = bool(xm is not None and -margen <= xm <= campo[0] + margen
+                                and -margen <= ym <= campo[1] + margen)
             if usar_estab and row.get("x_estab"):
                 n_estab += 1
-                cands[frame].append((parse_float(row["x_estab"]), parse_float(row["y_estab"]), conf, xi, yi, en_campo))
+                cands[frame].append((parse_float(row["x_estab"]), parse_float(row["y_estab"]), conf, xi, yi, en_campo, xm, ym))
             elif not usar_estab or "x_estab" not in row:
-                cands[frame].append((xi, yi, conf, xi, yi, en_campo))
+                cands[frame].append((xi, yi, conf, xi, yi, en_campo, xm, ym))
             # con columna x_estab pero vacía: frame sin homografía, no se puede comparar con el resto
     fps = last_frame / last_t if last_frame > 0 and last_t > 0 else None
     return cands, fps, img_w, n_estab > 0 and n_estab >= 0.5 * n_total
@@ -235,6 +238,29 @@ def interpolate(segment, interp_gap):
     return out
 
 
+def metros_trayectoria(traj, cands):
+    """{frame: (x_m, y_m)} de la trayectoria: la proyección al suelo de cada candidata elegida y,
+    en los frames interpolados, la interpolación lineal entre los detectados vecinos.
+
+    Supone el balón en el suelo: si va por el aire la proyección se aleja de la cámara.
+    """
+    por_px = {(f, cd[3], cd[4]): cd[6:8] for f, v in cands.items() for cd in v if len(cd) > 7 and cd[6] is not None}
+    out = {f: por_px[(f, v[0], v[1])] for f, v in traj.items()
+           if v[3] == "detectado" and (f, v[0], v[1]) in por_px}
+    conocidos = sorted(out)
+    for f, v in traj.items():
+        if f in out:
+            continue
+        i = np.searchsorted(conocidos, f)
+        if 0 < i < len(conocidos):
+            fa, fb = conocidos[i - 1], conocidos[i]
+            if all(g in traj for g in range(fa, fb + 1)):  # mismo tramo, sin cortes
+                a = (f - fa) / (fb - fa)
+                (xa, ya), (xb, yb) = out[fa], out[fb]
+                out[f] = (xa + a * (xb - xa), ya + a * (yb - ya))
+    return out
+
+
 def render(video, out_video, f0, f1, cands, traj, fps, trail=20):
     cap = cv2.VideoCapture(video)
     if not cap.isOpened():
@@ -337,13 +363,18 @@ def main(args):
     else:
         stem += "_trayectoria"
     out_path = args.out or str(cand_path.with_name(stem + ".csv"))
+    metros = metros_trayectoria(traj, cands)
+    con_m = bool(metros)
     with open(out_path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
-        w.writerow(["frame", "tiempo_s", "x", "y", "conf", "origen"] + (["x_estab", "y_estab"] if estab else []))
+        w.writerow(["frame", "tiempo_s", "x", "y", "conf", "origen"] + (["x_estab", "y_estab"] if estab else [])
+                   + (["campo_x_m", "campo_y_m"] if con_m else []))
         for frame in sorted(traj):
             x, y, conf, origin, xe, ye = traj[frame]
+            m = metros.get(frame)
             w.writerow([frame, num(frame / fps), num(x, 1), num(y, 1), num(conf, 3), origin]
-                       + ([num(xe, 1), num(ye, 1)] if estab else []))
+                       + ([num(xe, 1), num(ye, 1)] if estab else [])
+                       + (([num(m[0]), num(m[1])] if m else ["", ""]) if con_m else []))
 
     detected = sum(1 for v in traj.values() if v[3] == "detectado")
     lens = sorted(len(s) for s in kept)

@@ -12,6 +12,7 @@ Computer_Vision_Futbol/
 │   ├── campo.py              Modelo del campo, homografía y seguimiento de la cámara
 │   ├── ball_trajectory.py    Trayectoria del balón a partir de las candidatas
 │   ├── unir_tracks.py        Une los trozos de track del mismo jugador (jugador_id)
+│   ├── eventos.py            Posesión, pases y pérdidas
 │   └── estadisticas.py       Distancia y velocidades a partir de posiciones en metros
 ├── models/                   Pesos YOLO (se descargan solos la primera vez)
 ├── data/                     Vídeos de entrada y sus calibraciones
@@ -69,6 +70,12 @@ Todos los comandos se ejecutan desde la raíz del proyecto. Sustituye `data/mi_v
    python src/ball_trajectory.py --candidates outputs/csv/prueba_ball_candidates.csv --calibracion data/mi_video_calibracion.json --video data/mi_video.mp4 --out-video prueba_trayectoria.mp4
    ```
 
+4. **Posesión y pases** (necesita los pasos 2 y 3 con calibración). Escribe `<nombre>_eventos.csv` y `<nombre>_resumen.csv`; con `--video` y `--out-video`, también un vídeo de revisión con el jugador que lleva el balón resaltado y cada evento escrito:
+
+   ```powershell
+   python src/eventos.py --detecciones outputs/csv/prueba_detecciones.csv --video data/mi_video.mp4 --out-video prueba_eventos.mp4
+   ```
+
 ## Archivos de salida (`outputs/csv/`)
 
 | Archivo | Contenido |
@@ -77,7 +84,10 @@ Todos los comandos se ejecutan desde la raíz del proyecto. Sustituye `data/mi_v
 | `<nombre>_tracks.csv` | Resumen por track: equipo, frames visto, duración. Con calibración, distancia recorrida y velocidad media y máxima |
 | `<nombre>_frames.csv` | Resumen por frame: jugadores por equipo y si se detectó el balón. Con calibración, estado de la homografía y personas descartadas por estar fuera del campo |
 | `<nombre>_ball_candidates.csv` | Todas las detecciones de balón (entrada de `ball_trajectory.py`). Con calibración, también su posición estabilizada (sin el movimiento de la cámara) |
-| `<nombre>_ball_trajectory.csv` | Trayectoria final del balón (detectada o interpolada) |
+| `<nombre>_ball_trajectory.csv` | Trayectoria final del balón (detectada o interpolada). Con calibración, también en metros (suponiendo el balón en el suelo) |
+| `<nombre>_jugadores.csv` | Resumen por jugador tras unir tracks: tracks que lo forman, tiempo visible, distancia y velocidades |
+| `<nombre>_eventos.csv` | Pases y pérdidas: momento, pasador, receptor, equipos, distancia y posiciones en metros |
+| `<nombre>_resumen.csv` | Por equipo: % de posesión, pases, pérdidas, recuperaciones. Por jugador: pases dados y recibidos, pérdidas, tiempo con el balón |
 
 Los CSV usan `;` como separador y coma decimal (se abren bien en Excel en español). El número de frame es siempre absoluto dentro del vídeo, aunque se use `--start-seconds`.
 
@@ -108,3 +118,17 @@ python src/unir_tracks.py --detecciones outputs/csv/prueba_detecciones.csv
 ```
 
 Resultado en ese tramo: 139 tracks -> 113 jugadores; revisando a ojo 26 uniones, unas 22 eran correctas. Sin esta prudencia se llegaba a 62, pero un tercio de las uniones mezclaba a jugadores distintos. Las estadísticas por jugador todavía no son fiables; las de equipo, sí. Para identificar a un jugador durante todo el partido hará falta apariencia (dorsal) además de posición.
+
+## Posesión y pases
+
+1. **Quién tiene el balón.** En cada frame, el jugador con el balón junto a los pies (a menos de media altura de su cuerpo, medido en la imagen) y claramente más cerca que el segundo. Se mide en la imagen y no en metros porque la distancia balón-jugador en metros salía muy ruidosa (mediana de 2,6 m) y se dispara cuando el balón va por el aire. Un control cuenta si dura al menos 0,2 s.
+2. **Qué pasó entre dos controles.** Si el balón pasa a un compañero, es un pase; si pasa a un rival, una pérdida (y una recuperación para el otro equipo). Se descartan:
+   - los cambios entre compañeros a menos de 3 m, que suelen ser el mismo jugador con otro ID;
+   - los cambios a un rival pegado que conserva el balón menos de 0,5 s, que son forcejeos;
+   - los cambios que exigirían un balón a más de 30 m/s;
+   - los huecos de más de 1 s en los que casi no se ve el balón;
+   - las personas cortadas por el borde inferior de la imagen (público en primer plano).
+3. **Posesión.** El tiempo desde que un equipo controla el balón hasta que lo controla el otro.
+
+Revisión a ojo en un tramo de 60 s: 5 eventos (2 pases, 3 pérdidas); 3 son claramente correctos y 2 plausibles (despejes largos que recoge el rival). Antes de los últimos filtros salía además un falso positivo: una espectadora en primer plano. El sistema es conservador: solo asigna el balón en el 15-30 % de los frames y se pierde los pases que no llegan a nadie visible. Por eso los totales sirven para comparar equipos y tramos, pero aún no son un recuento completo del partido.
+
