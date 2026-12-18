@@ -27,6 +27,7 @@ from sklearn.cluster import KMeans
 from ultralytics import YOLO
 
 from estadisticas import track_stats
+from unir_tracks import partir_por_color
 from campo import PlanoCampo, SeguidorCamara, cargar_calibracion, dibujar_lineas_en_imagen, mascara_rotulos, proyectar
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -94,6 +95,21 @@ def fit_team_model(model, source, imgsz, conf, start, end, sample_stride, n_clus
         role = "equipo" + str(cluster_to_role[c]) if cluster_to_role[c] != OTHER else "otros"
         print(f" cluster {c}: {sizes[c]} muestras -> {role}")
     return kmeans, cluster_to_role
+
+
+def color_fiable(kmeans, cluster_to_role, feature, max_ratio=0.5):
+    """Equipo (0/1) del color de este frame solo si se parece claramente más a uno que al otro.
+
+    ratio = distancia al equipo más cercano / distancia al otro: cerca de 1 es un color a medio camino
+    (camiseta movida, sombra, otro jugador delante). Devuelve None si no es fiable o no es de equipo.
+    """
+    d = np.linalg.norm(kmeans.cluster_centers_ - feature, axis=1)
+    equipos = sorted((c for c, rol in cluster_to_role.items() if rol in (0, 1)), key=lambda c: cluster_to_role[c])
+    c = int(d.argmin())
+    if c not in equipos or len(equipos) < 2:
+        return None
+    d0, d1 = d[equipos[0]], d[equipos[1]]
+    return cluster_to_role[c] if min(d0, d1) <= max_ratio * max(d0, d1) else None
 
 TEAM_NAMES = {0: "equipo_0", 1: "equipo_1", OTHER: "otros"}
 
@@ -300,6 +316,7 @@ def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max
     ball_annotator = sv.TriangleAnnotator(base=20, height=17)
 
     rows = []
+    rol_fila, color_fila = [], []  # por fila: color de este frame (para votar) y si es fiable (para partir tracks)
     frame_info = []
     ball_candidates = []  # Todas las candidatas a balón, para ball_trajectory.py
     H_ref = H_ref_inv = None  # homografía del primer frame calibrado (referencia para estabilizar)
@@ -363,12 +380,16 @@ def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max
                 ball = ball[[ball.confidence.argmax()]]  # Solo nos quedamos con la detección más confiable del balón
 
 
-            teams = []
+            teams, roles, colores = [], [], []
             for xyxy, track_id in zip(players.xyxy, players.tracker_id):
                 feature = torso_feature(frame, xyxy)
+                rol = color = None
                 if feature is not None:
-                    team = int(kmeans.predict(feature.reshape(1, -1))[0])
-                    votes[int(track_id)][cluster_to_role[team]] += 1
+                    rol = cluster_to_role[int(kmeans.predict(feature.reshape(1, -1))[0])]
+                    color = color_fiable(kmeans, cluster_to_role, feature)
+                    votes[int(track_id)][rol] += 1
+                roles.append(rol)
+                colores.append(color)
                 teams.append(votes[int(track_id)].most_common(1)[0][0] if votes[int(track_id)] else OTHER)
 
             players.class_id = np.array(teams, dtype=int)
@@ -383,9 +404,11 @@ def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max
                 bx, by = "", ""
             bmx, bmy = (ball_m if ball_m is not None else (None, None))
             frame_info.append((frame_idx, t_s, len(ball) > 0, estado, vista, fuera))
-            for xyxy, track_id, team, (px, py) in zip(players.xyxy, players.tracker_id, teams, players_m):
+            for xyxy, track_id, team, (px, py), rol, color in zip(players.xyxy, players.tracker_id, teams, players_m, roles, colores):
                 x1, y1, x2, y2 = (int(v) for v in xyxy)
                 rows.append((frame_idx, t_s, int(track_id), team, x1, y1, x2, y2, bx, by, px, py, bmx, bmy))
+                rol_fila.append(rol)
+                color_fila.append(color)
             labels = [f"#{t} " + ("Otro" if team == OTHER else f"E{team}") for t, team in zip(players.tracker_id, teams)]
 
             crono.lap("otros")
@@ -406,7 +429,16 @@ def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max
 
             if i % 25 == 0:
                 print(f"Frame {i * paso}/{total}")
-    final_team = {tid: v.most_common(1)[0][0] for tid, v in votes.items() if v}
+    # El tracker a veces salta de un jugador a otro cercano del equipo rival: se parte el track donde
+    # el color cambia de un equipo al otro de forma sostenida (0,25 s), y cada trozo vota su equipo.
+    nuevos, n_cortes = partir_por_color([r[2] for r in rows], color_fila, max(3, round(0.25 * fps_ef)))
+    rows = [(r[0], r[1], t) + r[3:] for r, t in zip(rows, nuevos)]
+    votos_final = defaultdict(Counter)
+    for t, rol in zip(nuevos, rol_fila):
+        if rol is not None:
+            votos_final[t][rol] += 1
+    final_team = {tid: v.most_common(1)[0][0] for tid, v in votos_final.items()}
+    print(f"Tracks partidos por cambio de color de camiseta: {n_cortes}")
     save_tables(target, rows, frame_info, final_team, info.fps, ball_candidates, csv_dir, con_campo=seguidor is not None, paso=paso)
     if seguidor:
         # Une los trozos de track del mismo jugador (en metros): añade jugador_id y <nombre>_jugadores.csv

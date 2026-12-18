@@ -14,6 +14,10 @@ cada trozo tiene como mucho un antecesor y un sucesor. Si hay otra opción casi 
 compañeros juntos, típico en una melé) no se une: es preferible un ID partido a uno mezclado.
 Necesita calibración (columnas campo_x_m).
 
+Antes, detector.py hace lo contrario con partir_por_color: si el tracker saltó de un jugador a otro
+del equipo rival (pasa en los barullos), el color de la camiseta cambia de forma sostenida a mitad
+del track y se parte ahí. Así cada trozo tiene un solo equipo y se puede unir con el correcto.
+
 Límite: no reconoce a un jugador que vuelve tras mucho tiempo fuera de plano ni distingue a dos
 compañeros que se cruzan mientras están tapados. Para eso haría falta apariencia (dorsal, cara...).
 
@@ -54,6 +58,55 @@ class Tramo:
     p1: np.ndarray  # posición al terminar (media del último ~0,5 s)
     v0: np.ndarray  # velocidad al empezar (m/s)
     v1: np.ndarray  # velocidad al terminar (m/s)
+
+
+def cortes_por_color(colores, min_run):
+    """Posiciones de la secuencia donde el color pasa de un equipo al otro de forma sostenida.
+
+    colores: color de cada aparición del track (0, 1 o None si es de otro grupo o no se pudo medir).
+    Los None no cuentan: un jugador tapado o en sombra no cambia de equipo. Las rachas de menos de
+    min_run apariciones se consideran ruido y se absorben en las vecinas.
+    """
+    rachas = []  # [color, apariciones, posición de la primera]
+    for i, c in enumerate(colores):
+        if c is None:
+            continue
+        if rachas and rachas[-1][0] == c:
+            rachas[-1][1] += 1
+        else:
+            rachas.append([c, 1, i])
+    while len(rachas) > 1:
+        k = min(range(len(rachas)), key=lambda j: rachas[j][1])
+        if rachas[k][1] >= min_run:
+            break
+        del rachas[k]  # la racha corta desaparece; si sus vecinas son del mismo color, se juntan
+        if 0 < k < len(rachas) and rachas[k - 1][0] == rachas[k][0]:
+            rachas[k - 1][1] += rachas[k][1]
+            del rachas[k]
+    return [r[2] for r in rachas[1:]]
+
+
+def partir_por_color(track_ids, colores, min_run):
+    """Parte los tracks en los que el tracker saltó de un jugador a uno del otro equipo.
+
+    track_ids y colores van fila a fila, en orden de frame. Devuelve los nuevos track_id (los
+    trozos posteriores al primero reciben IDs nuevos, mayores que todos los existentes) y el
+    número de cortes.
+    """
+    filas = defaultdict(list)
+    for i, t in enumerate(track_ids):
+        filas[t].append(i)
+    nuevos = list(track_ids)
+    siguiente = max(track_ids, default=0) + 1
+    n_cortes = 0
+    for t, idx in filas.items():
+        cortes = cortes_por_color([colores[i] for i in idx], min_run)
+        for pos in cortes:
+            for i in idx[pos:]:
+                nuevos[i] = siguiente
+            siguiente += 1
+            n_cortes += 1
+    return nuevos, n_cortes
 
 
 def _extremo(pts, fps, ventana_s, final):

@@ -117,7 +117,11 @@ Con calibración, `detector.py` llama al final a `unir_tracks.py`, que une el fi
 python src/unir_tracks.py --detecciones outputs/csv/prueba_detecciones.csv
 ```
 
-Resultado en ese tramo: 139 tracks -> 113 jugadores; revisando a ojo 26 uniones, unas 22 eran correctas. Sin esta prudencia se llegaba a 62, pero un tercio de las uniones mezclaba a jugadores distintos. Las estadísticas por jugador todavía no son fiables; las de equipo, sí. Para identificar a un jugador durante todo el partido hará falta apariencia (dorsal) además de posición.
+**Tracks mezclados.** En los barullos, el tracker a veces salta de un jugador a otro del equipo rival y el mismo ID pasa de una camiseta a otra. `detector.py` guarda el color de cada aparición y parte el track donde el color cambia de un equipo al otro durante al menos 0,25 s. Solo cuentan los frames en los que el color está claramente más cerca de un equipo que del otro: una camiseta roja movida o con sombra puede verse rosada y no debe provocar un corte. En el tramo de 20 s había 7 saltos así (revisados a ojo); se detectan 6, sin ningún corte falso. Comparando con etiquetas puestas a mano a cada track, las apariciones de jugadores con el equipo equivocado bajan del 2,2 % al 0,1 %, y ya no hay ningún `jugador_id` que mezcle a jugadores de los dos equipos (antes había 5).
+
+Lo que sigue sin resolverse: el árbitro, los suplentes con peto y algún espectador cerca de la banda a veces se clasifican como jugadores de un equipo.
+
+Resultado en ese tramo (antes de partir tracks por color): 139 tracks -> 113 jugadores; revisando a ojo 26 uniones, unas 22 eran correctas. Sin esta prudencia se llegaba a 62, pero un tercio de las uniones mezclaba a jugadores distintos. Las estadísticas por jugador todavía no son fiables; las de equipo, sí. Para identificar a un jugador durante todo el partido hará falta apariencia (dorsal) además de posición.
 
 ## Posesión y pases
 
