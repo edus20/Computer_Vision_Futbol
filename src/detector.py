@@ -114,6 +114,41 @@ def color_fiable(kmeans, cluster_to_role, feature, max_ratio=0.5):
 TEAM_NAMES = {0: "equipo_0", 1: "equipo_1", OTHER: "otros"}
 
 
+def no_jugadores(rows, roles, img_h, campo=None, min_borde=0.5, min_otros=0.3):
+    """Tracks que no son jugadores aunque su color se parezca al de un equipo.
+
+    - espectador en primer plano: la caja toca el borde inferior de la imagen (los pies quedan fuera)
+      en al menos min_borde de sus apariciones;
+    - árbitro u otro color: el color "otros" aparece en al menos min_otros de las apariciones con color
+      (el voto por mayoría lo daba a un equipo cuando su camiseta se confunde a veces con una);
+    - suplente o calentando en la banda: su posición mediana queda fuera de las líneas del campo.
+
+    rows: filas del detector (frame, t, track, equipo, x1, y1, x2, y2, ..., campo_x, campo_y, ...).
+    Devuelve {track_id: motivo}.
+    """
+    n, borde, con_color, otros = Counter(), Counter(), Counter(), Counter()
+    dentro = defaultdict(list)  # metros hasta la línea más cercana (negativo = fuera del campo)
+    for r, rol in zip(rows, roles):
+        t = r[2]
+        n[t] += 1
+        borde[t] += r[7] >= img_h - 2
+        if rol is not None:
+            con_color[t] += 1
+            otros[t] += rol == OTHER
+        px, py = r[10], r[11]
+        if campo is not None and np.isfinite(px) and np.isfinite(py):
+            dentro[t].append(min(px, campo.largo - px, py, campo.ancho - py))
+    motivos = {}
+    for t in n:
+        if borde[t] >= min_borde * n[t]:
+            motivos[t] = "espectador (borde inferior)"
+        elif con_color[t] and otros[t] >= min_otros * con_color[t]:
+            motivos[t] = "color de otros"
+        elif dentro[t] and np.median(dentro[t]) < 0:
+            motivos[t] = "fuera de las líneas"
+    return motivos
+
+
 def cargar_modelo(path: str, motor: str, imgsz: int, video_wh):
     """YOLO con PyTorch o, si motor lo permite, exportado a OpenVINO (unas 2 veces más rápido en CPU a 1920 px).
 
@@ -439,6 +474,11 @@ def main(source: str, target: str, model_name: str, conf: float, imgsz: int, max
             votos_final[t][rol] += 1
     final_team = {tid: v.most_common(1)[0][0] for tid, v in votos_final.items()}
     print(f"Tracks partidos por cambio de color de camiseta: {n_cortes}")
+    motivos = no_jugadores(rows, rol_fila, info.height, campo)
+    for tid in motivos:
+        final_team[tid] = OTHER
+    if motivos:
+        print("Tracks marcados como no-jugadores: " + ", ".join(f"{m} {n}" for m, n in Counter(motivos.values()).most_common()))
     save_tables(target, rows, frame_info, final_team, info.fps, ball_candidates, csv_dir, con_campo=seguidor is not None, paso=paso)
     if seguidor:
         # Une los trozos de track del mismo jugador (en metros): añade jugador_id y <nombre>_jugadores.csv

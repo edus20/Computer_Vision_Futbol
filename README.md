@@ -119,7 +119,14 @@ python src/unir_tracks.py --detecciones outputs/csv/prueba_detecciones.csv
 
 **Tracks mezclados.** En los barullos, el tracker a veces salta de un jugador a otro del equipo rival y el mismo ID pasa de una camiseta a otra. `detector.py` guarda el color de cada aparición y parte el track donde el color cambia de un equipo al otro durante al menos 0,25 s. Solo cuentan los frames en los que el color está claramente más cerca de un equipo que del otro: una camiseta roja movida o con sombra puede verse rosada y no debe provocar un corte. En el tramo de 20 s había 7 saltos así (revisados a ojo); se detectan 6, sin ningún corte falso. Comparando con etiquetas puestas a mano a cada track, las apariciones de jugadores con el equipo equivocado bajan del 2,2 % al 0,1 %, y ya no hay ningún `jugador_id` que mezcle a jugadores de los dos equipos (antes había 5).
 
-Lo que sigue sin resolverse: el árbitro, los suplentes con peto y algún espectador cerca de la banda a veces se clasifican como jugadores de un equipo.
+**No-jugadores.** El árbitro, los suplentes con peto y algún espectador tienen a veces un color parecido al de un equipo, y el voto por mayoría los metía en él. Después de partir los tracks, `detector.py` marca como `otros` todo track que cumpla alguna de estas condiciones:
+- la caja toca el borde inferior de la imagen en al menos la mitad de sus apariciones (espectador en primer plano);
+- el color `otros` aparece en al menos el 30 % de sus apariciones con color (árbitro);
+- su posición mediana queda fuera de las líneas del campo (suplente o jugador calentando en la banda).
+
+En el tramo de 20 s, las apariciones de no-jugadores con equipo bajan de 122 (6 tracks) a 18 (1 track), y ningún jugador acaba marcado como `otros`. Los pases y las pérdidas detectados no cambian. Sigue fallando un suplente con peto que calienta justo dentro de la línea de banda: su color es el del equipo azul y su posición es la de un jugador.
+
+Estas reglas dependen de la cámara. Con una cámara baja en la banda, un jugador cercano a ella también podría tocar el borde inferior.
 
 Resultado en ese tramo (antes de partir tracks por color): 139 tracks -> 113 jugadores; revisando a ojo 26 uniones, unas 22 eran correctas. Sin esta prudencia se llegaba a 62, pero un tercio de las uniones mezclaba a jugadores distintos. Las estadísticas por jugador todavía no son fiables; las de equipo, sí. Para identificar a un jugador durante todo el partido hará falta apariencia (dorsal) además de posición.
 
