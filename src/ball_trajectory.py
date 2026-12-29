@@ -24,7 +24,7 @@ Uso (desde la raíz del proyecto):
 import argparse
 import csv
 import math
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 
 import cv2
@@ -53,7 +53,7 @@ def read_candidates(path: str, usar_estab: bool = True, campo=(105.0, 68.0), mar
     cands = defaultdict(list)
     last_frame, last_t = 0, 0.0
     img_w = None
-    n_estab = n_total = 0
+    n_estab = n_total = n_quietas = 0
     with open(path, newline="", encoding="utf-8-sig") as f:
         for row in csv.DictReader(f, delimiter=";"):
             frame, t = int(row["frame"]), parse_float(row["tiempo_s"])
@@ -70,39 +70,55 @@ def read_candidates(path: str, usar_estab: bool = True, campo=(105.0, 68.0), mar
                     xm, ym = parse_float(mx), parse_float(my)
                 en_campo = bool(xm is not None and -margen <= xm <= campo[0] + margen
                                 and -margen <= ym <= campo[1] + margen)
+            # Pistas de detector.py: algo quieto en el mundo y fuera del campo es una farola, no el balón (parado
+            # en el césped sí puede serlo). Sobre un cuerpo o fuera del campo (en el aire) es menos probable.
+            if row.get("quieta") == "1" and en_campo is False:
+                n_quietas += 1
+                continue
+            if row.get("en_cuerpo") == "1":
+                conf *= 0.3
+            elif en_campo is False:
+                conf *= 0.6
             if usar_estab and row.get("x_estab"):
                 n_estab += 1
                 cands[frame].append((parse_float(row["x_estab"]), parse_float(row["y_estab"]), conf, xi, yi, en_campo, xm, ym))
             elif not usar_estab or "x_estab" not in row:
                 cands[frame].append((xi, yi, conf, xi, yi, en_campo, xm, ym))
             # con columna x_estab pero vacía: frame sin homografía, no se puede comparar con el resto
+    if n_quietas:
+        print(f"Farolas y otros objetos quietos fuera del campo: {n_quietas} candidatas descartadas")
     fps = last_frame / last_t if last_frame > 0 and last_t > 0 else None
     return cands, fps, img_w, n_estab > 0 and n_estab >= 0.5 * n_total
 
 
-def remove_static(cands, n_frames: int, static_frames: int, cell: int = 8, frac: float = 0.25, paso: int = 1):
+def remove_static(cands, n_frames: int, static_frames: int, cell: int = 8, frac: float = 0.25, paso: int = 1, ventana: int = 7200):
     """Quita candidatas que aparecen en el mismo lugar durante muchísimos frames (no es el balón).
 
+    Se cuenta solo en los `ventana` frames de alrededor: en un partido entero el balón pasa muchas veces por
+    el mismo sitio, y contando sobre todo el vídeo se borraría el balón de verdad.
     paso: el detector analizó 1 de cada `paso` frames; los umbrales se cuentan en frames analizados.
     """
-    threshold = max(3, min(static_frames, int(frac * n_frames)) // paso)
-    counts = Counter()
-    for frame_cands in cands.values():
-        # una celda cuenta una vez por frame, aunque tenga varias candidatas
-        for c in {(int(cd[0] // cell), int(cd[1] // cell)) for cd in frame_cands}:
-            counts[c] += 1
-
-    def neighborhood(c):
-        return sum(counts.get((c[0] + dx, c[1] + dy), 0) for dx in (-1, 0, 1) for dy in (-1, 0, 1))
-
-    static_cells = {c for c in counts if neighborhood(c) >= threshold}
+    threshold = max(3, min(static_frames, int(frac * min(n_frames, ventana))) // paso)
+    por_celda = defaultdict(set)  # una celda cuenta una vez por frame, aunque tenga varias candidatas
+    for f, frame_cands in cands.items():
+        for cd in frame_cands:
+            por_celda[int(cd[0] // cell), int(cd[1] // cell)].add(f)
+    quietas = {}  # celda -> frames en los que esa celda y sus vecinas están "llenas"
+    for c, frames in por_celda.items():
+        vecinas = [por_celda[v] for dx in (-1, 0, 1) for dy in (-1, 0, 1) if (v := (c[0] + dx, c[1] + dy)) in por_celda]
+        if sum(map(len, vecinas)) < threshold:
+            continue
+        todos, propios = np.sort(np.concatenate([list(v) for v in vecinas])), np.array(sorted(frames))
+        cuenta = np.searchsorted(todos, propios + ventana // 2, "right") - np.searchsorted(todos, propios - ventana // 2)
+        if (cuenta >= threshold).any():
+            quietas[c] = set(propios[cuenta >= threshold].tolist())
     cleaned, removed = {}, 0
     for frame, frame_cands in cands.items():
-        keep = [cd for cd in frame_cands if (int(cd[0] // cell), int(cd[1] // cell)) not in static_cells]
+        keep = [cd for cd in frame_cands if frame not in quietas.get((int(cd[0] // cell), int(cd[1] // cell)), ())]
         removed += len(frame_cands) - len(keep)
         if keep:
             cleaned[frame] = keep
-    centers = sorted((c[0] * cell + cell // 2, c[1] * cell + cell // 2) for c in static_cells)
+    centers = sorted((c[0] * cell + cell // 2, c[1] * cell + cell // 2) for c in quietas)
     return cleaned, removed, centers
 
 
@@ -330,7 +346,7 @@ def main(args):
     paso = int(np.bincount(difs[difs > 0]).argmax()) if len(difs) and (difs > 0).any() else 1
     if paso > 1:
         print(f"El detector analizó 1 de cada {paso} frames")
-    cands, removed, static_centers = remove_static(raw, n_frames, static_frames, cell=cell, paso=paso)
+    cands, removed, static_centers = remove_static(raw, n_frames, static_frames, cell=cell, paso=paso, ventana=int(120 * fps))
     luces = 0
     if not args.sin_estab:
         cands, luces = remove_fixed_lights(cands, fps, radio=0.006 * (img_w or 854), paso=paso)

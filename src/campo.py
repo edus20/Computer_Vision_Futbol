@@ -113,10 +113,11 @@ def orientar(H: np.ndarray, frame_size) -> np.ndarray:
     return -H if (H[2] @ np.array([w / 2, h - 1, 1.0])) < 0 else H
 
 
-def dibujar_lineas_en_imagen(img, H_img2campo, campo: Campo, color=(255, 0, 255), grosor=1):
-    """Dibuja las líneas del campo sobre la imagen usando la homografía inversa."""
+def lineas_en_imagen(H_img2campo, campo: Campo, frame_size) -> list[np.ndarray]:
+    """Líneas del campo proyectadas sobre la imagen con la homografía inversa: polilíneas en píxeles."""
     H_inv = np.linalg.inv(H_img2campo)
-    h, w = img.shape[:2]
+    w, h = frame_size
+    out = []
     for poly in campo.lineas():
         # densificar para que las rectas se curven bien cerca del horizonte
         dens = []
@@ -130,13 +131,17 @@ def dibujar_lineas_en_imagen(img, H_img2campo, campo: Campo, color=(255, 0, 255)
         for p, v in zip(pts, ok):
             if v:
                 tramo.append(p)
-            elif len(tramo) > 1:
-                cv2.polylines(img, [np.int32(tramo)], False, color, grosor, cv2.LINE_AA)
-                tramo = []
             else:
+                out.append(np.array(tramo))
                 tramo = []
-        if len(tramo) > 1:
-            cv2.polylines(img, [np.int32(tramo)], False, color, grosor, cv2.LINE_AA)
+        out.append(np.array(tramo))
+    return [t for t in out if len(t) > 1]
+
+
+def dibujar_lineas_en_imagen(img, H_img2campo, campo: Campo, color=(255, 0, 255), grosor=1):
+    """Dibuja las líneas del campo sobre la imagen."""
+    for tramo in lineas_en_imagen(H_img2campo, campo, (img.shape[1], img.shape[0])):
+        cv2.polylines(img, [np.int32(tramo)], False, color, grosor, cv2.LINE_AA)
     return img
 
 
@@ -268,6 +273,10 @@ class SeguidorCamara:
         if not self.claves:
             raise RuntimeError("No se pudo cargar ningún frame calibrado del vídeo")
 
+        self.reiniciar()
+
+    def reiniciar(self):
+        """Olvida la posición de la cámara: hay que llamarlo si el siguiente frame no sigue al anterior."""
         self.H = None            # homografía actual (imagen completa -> campo)
         self.prev = None         # gris reducido del frame anterior
         # Seguimiento de puntos desde un frame de referencia local (no se encadenan homografías
@@ -283,8 +292,7 @@ class SeguidorCamara:
 
     # -- utilidades ---------------------------------------------------------------------
     def _gris(self, frame):
-        g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        return cv2.resize(g, self.small, interpolation=cv2.INTER_AREA) if self.s < 1 else g
+        return reducir_gris(frame, self.small[0])
 
     def _mascara(self, cajas):
         m = np.full((self.small[1], self.small[0]), 255, np.uint8) if self.mascara_fija is None else self.mascara_fija.copy()
@@ -344,6 +352,11 @@ class SeguidorCamara:
         return orientar(self.ref_H @ np.linalg.inv(self._a_completa(M)), self.frame_size)
 
     # -- API --------------------------------------------------------------------------------
+    def homografia_suelta(self, gris, cajas_personas=()):
+        """Homografía de un frame cualquiera (ya reducido a gris), solo por parecido con las vistas calibradas."""
+        res = self._anclar(gris, self._mascara(cajas_personas))
+        return None if res is None else res[1]
+
     def actualizar(self, frame, cajas_personas=()):
         """Procesa el siguiente frame. Devuelve la homografía imagen->campo o None."""
         g = self._gris(frame)
@@ -377,27 +390,21 @@ class SeguidorCamara:
         return self.H
 
 
-def mascara_rotulos(video, start: int, end: int | None, ancho_trabajo: int = 960, muestras: int = 25):
+def reducir_gris(frame, ancho: int):
+    """Imagen en gris a `ancho` píxeles (o a su tamaño, si es menor)."""
+    g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    h, w = g.shape
+    return cv2.resize(g, (ancho, round(h * ancho / w)), interpolation=cv2.INTER_AREA) if w > ancho else g
+
+
+def mascara_rotulos(imagenes):
     """Detecta zonas que no cambian mientras la cámara se mueve (marcador, logos sobreimpresos).
 
-    Devuelve una máscara (255 = usable, 0 = rótulo fijo) a la resolución de trabajo, o None si
-    la cámara apenas se mueve en el tramo (entonces todo parecería fijo y no se puede distinguir).
+    imagenes: frames en gris a la resolución de trabajo, repartidos por el vídeo. Devuelve una máscara
+    (255 = usable, 0 = rótulo fijo) o None si la cámara apenas se mueve (entonces todo parecería fijo
+    y no se puede distinguir).
     """
-    cap = cv2.VideoCapture(str(video))
-    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    end = min(end or total, total) - 1
-    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    s = min(1.0, ancho_trabajo / w)
-    size = (int(round(w * s)), int(round(h * s)))
-    grises = []
-    for k in range(muestras):
-        cap.set(cv2.CAP_PROP_POS_FRAMES, int(start + k * (end - start) / max(1, muestras - 1)))
-        ok, f = cap.read()
-        if ok:
-            g = cv2.resize(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), size, interpolation=cv2.INTER_AREA)
-            grises.append(cv2.GaussianBlur(g, (5, 5), 0).astype(np.float32))
-    cap.release()
+    grises = [cv2.GaussianBlur(g, (5, 5), 0).astype(np.float32) for g in imagenes]
     if len(grises) < 5:
         return None
     pila = np.stack(grises)

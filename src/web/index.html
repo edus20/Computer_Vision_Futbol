@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pizarra</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2315191c'/%3E%3Cpath d='M16 4v24M16 11a5 5 0 1 0 0 10 5 5 0 0 0 0-10' fill='none' stroke='%23fff' stroke-width='2'/%3E%3C/svg%3E">
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#15191c;--sub:#5a6268;--line:#d5dadd;--campo:#eef1f0;--raya:#9ba5a0;--mal:#b3261e;--t0:#d6304a;--t1:#2a6fd6}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#14181a;--ink:#eef1f2;--sub:#a4adb2;--line:#353d42;--campo:#1f2629;--raya:#68747a;--mal:#ff8a80}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Bahnschrift,"DIN Alternate","Segoe UI",system-ui,sans-serif;overflow-x:clip}
+.p{padding-inline:max(4vw,16px)}
+h1{font-size:clamp(30px,4vw,48px);line-height:1.05;margin:0 0 10px;text-wrap:balance}h2{font-size:22px;line-height:1.2;margin:0 0 6px}
+p{margin:0 0 12px;color:var(--sub);max-width:66ch}
+button,.b{font:inherit;min-height:44px;padding:9px 18px;border-radius:6px;border:1px solid var(--line);background:none;color:var(--ink);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:8px;line-height:1.2}
+button:hover,.b:hover{border-color:var(--ink)}.si{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:700}.si:hover{opacity:.86}
+button:disabled{opacity:.45;cursor:default}.mal{color:var(--mal)}.gr{font-size:20px;min-height:58px;padding-inline:28px}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+input,select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--raya);border-radius:6px;padding:9px 12px;min-height:44px;width:100%}
+input[type=range]{padding:0;border:0;accent-color:var(--ink)}
+label{display:block;font-size:15px;color:var(--sub)}label>input,label>select{color:var(--ink);font-size:16px;margin-top:4px}
+.fila{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.crece{flex:1}
+nav{display:flex;align-items:center;gap:6px 18px;flex-wrap:wrap;padding-block:12px;border-bottom:1px solid var(--line)}
+nav b{font-size:20px}nav .tabs{display:flex;gap:4px;margin-left:auto;flex-wrap:wrap}nav .tabs button{border-color:transparent}nav .tabs [aria-current]{border-color:var(--ink);font-weight:700}
+/* inicio */
+.inicio{padding-block:clamp(24px,5vw,64px) 28px;display:flex;gap:24px;justify-content:space-between;align-items:end;flex-wrap:wrap}
+.inicio p{margin:0}
+.partido{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);width:100%;padding:0;border:0;border-radius:0;color:#fff;margin-bottom:3px;min-height:124px;align-items:stretch;font-size:clamp(18px,3vw,36px);font-weight:700}
+.partido:hover{filter:brightness(1.1)}.partido>span{display:flex;align-items:center;padding:18px max(4vw,16px);line-height:1.05;overflow-wrap:anywhere}
+.partido>span:last-child{justify-content:flex-end;text-align:right}
+.partido em{font-style:normal;background:var(--bg);color:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:10px 24px;min-width:150px;gap:4px}
+.partido small{font-size:14px;font-weight:400;color:var(--sub)}
+.vacio{background:#1d6b3a;color:#fff;position:relative;min-height:min(56vh,460px);display:flex;align-items:center;overflow:hidden}
+.vacio svg{position:absolute;inset:0;width:100%;height:100%;opacity:.28}.vacio ol{position:relative;margin:0;padding:32px max(4vw,16px);list-style:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:28px;width:100%;font-size:18px;line-height:1.35}
+.vacio strong{display:block;font-size:clamp(24px,2.6vw,34px);line-height:1.1;margin-bottom:6px}
+/* pasos */
+.dos{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(280px,1fr);gap:clamp(18px,2.5vw,36px);padding-block:22px 40px;align-items:start}
+.foto{position:relative;background:var(--campo);line-height:0}.foto img,video{width:100%;display:block;background:var(--campo)}.foto svg{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
+.foto .espera{position:absolute;left:12px;top:12px;line-height:1.3;background:var(--ink);color:var(--bg);padding:6px 12px;border-radius:4px;z-index:2}
+#lupa{position:fixed;width:170px;height:170px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 14px #0008;pointer-events:none;display:none;z-index:5;background-repeat:no-repeat}
+#lupa:after{content:"";position:absolute;left:50%;top:50%;width:22px;height:22px;transform:translate(-50%,-50%);border:2px solid #ff2fd0;border-radius:50%}
+.plano{width:100%;display:block;background:var(--campo);touch-action:manipulation}.plano .l{fill:none;stroke:var(--raya);stroke-width:.4}
+.plano .k{fill:var(--bg);stroke:var(--ink);stroke-width:.5;cursor:pointer}.plano .kt{fill:transparent;cursor:pointer}.plano g:hover .k{fill:var(--ink)}.plano .on{fill:#d400a8;stroke:var(--bg)}.plano .act{fill:var(--ink);stroke:#d400a8;stroke-width:1.2}
+.plano text{font-size:4px;font-weight:700;fill:#fff;text-anchor:middle;pointer-events:none}
+.eq{display:grid;grid-template-columns:44px minmax(0,1fr) 9.5em;gap:10px;align-items:end;margin-bottom:12px}.eq i{height:44px;border-radius:6px;border:1px solid var(--raya)}
+.bloque{padding-block:18px;border-top:1px solid var(--line)}.bloque:first-child{border:0;padding-top:0}
+.op{display:flex;gap:10px;align-items:center;color:var(--ink);font-size:16px;min-height:40px;cursor:pointer}.op input{width:20px;min-height:20px;height:20px;margin:0;accent-color:var(--ink)}
+/* analisis */
+.marcha{padding-block:clamp(28px,6vw,80px)}.marcha b.n{font-size:clamp(90px,20vw,240px);line-height:.85;display:block;font-variant-numeric:tabular-nums}.marcha b.n small{font-size:.4em}
+.barra{height:16px;background:var(--campo);margin:24px 0}.barra i{display:block;height:100%;background:var(--ink);transition:width .6s}
+/* revisar */
+.rev{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(300px,1fr);gap:clamp(16px,2vw,28px);padding-block:16px 32px;align-items:start}
+.tira{position:relative;height:34px;background:var(--campo);margin:10px 0 14px;cursor:pointer}.tira i{position:absolute;top:0;width:4px;height:17px;transform:translateX(-50%)}.tira i.e1{top:17px}.tira i.no{opacity:.25}.tira i.sel{width:8px;outline:2px solid var(--ink)}.tira u{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink)}
+.e0{background:var(--t0)}.e1{background:var(--t1)}
+.mas{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:8px}.mas h3{font-size:16px;margin:0 0 6px;display:flex;gap:8px;align-items:center}.mas h3 i{width:14px;height:14px;border-radius:50%}
+.mas .fila{gap:6px}.mas button{padding-inline:12px}
+.sel{border-top:4px solid var(--ink);padding-top:12px;margin-bottom:16px}
+.lista{max-height:min(46vh,520px);overflow:auto;border-top:1px solid var(--line)}
+.lista button{width:100%;justify-content:flex-start;border:0;border-bottom:1px solid var(--line);border-radius:0;gap:12px;text-align:left}
+.lista button:hover{background:var(--campo)}.lista [aria-current]{background:var(--campo);font-weight:700}.lista time{width:3.6em;font-variant-numeric:tabular-nums}.lista i{width:12px;height:12px;border-radius:50%;flex:none}.lista small{margin-left:auto;font-size:14px;color:var(--sub);font-weight:400}.lista .no span{text-decoration:line-through;color:var(--sub)}
+iframe{width:100%;height:calc(100vh - 78px);border:0;display:block;background:var(--bg)}
+#av{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 20px;border-radius:6px;max-width:min(92vw,620px);display:none;z-index:9}
+dialog{border:0;border-radius:8px;padding:26px;max-width:440px;background:var(--bg);color:var(--ink)}dialog::backdrop{background:#000a}
+.oc{display:none!important}
+@media(max-width:860px){.dos,.rev{grid-template-columns:minmax(0,1fr)}.vacio ol{grid-template-columns:repeat(2,minmax(0,1fr))}nav .tabs{margin-left:0}.partido em{min-width:0;padding-inline:12px}}
+@media(prefers-reduced-motion:reduce){.barra i{transition:none}}
+</style></head><body>
+<main id="m"></main><div id="lupa"></div><div id="av" role="status"></div>
+<dialog id="dl"><h2></h2><p></p><div class="fila"><button value="1"></button><button value="0" class="si" autofocus>No, volver</button></div></dialog>
+<script>
+{const $=q=>document.querySelector(q),$$=q=>[...document.querySelectorAll(q)],M=$('#m');
+const h=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const reloj=s=>{s=Math.max(0,Math.round(s));const H=s/3600|0,m=(s%3600)/60|0,x=String(s%60).padStart(2,'0');return H?`${H}:${String(m).padStart(2,'0')}:${x}`:`${m}:${x}`};
+const dura=min=>min<1.5?'1 minuto':min<90?`${Math.round(min)} minutos`:`${Math.floor(min/60)} h ${Math.round(min%60)} min`;
+const TIPO={pase:'Pase',recuperacion:'Recuperación',tiro:'Tiro',gol:'Gol'};
+let P,COL={},reloj_t,limpiar=()=>{};
+let av_t;const avisa=t=>{const a=$('#av');a.textContent=t;a.style.display='block';clearTimeout(av_t);av_t=setTimeout(()=>a.style.display='none',6000)};
+async function api(u,d){let r;try{r=await fetch('/api/'+u,d===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)})}catch{throw Error('Pizarra se ha cerrado. Vuelve a abrirla.')}
+ const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Algo ha fallado');return j}
+const va=f=>async(...a)=>{try{return await f(...a)}catch(e){avisa(e.message)}};
+const pon=(q,ev,f)=>$$(q).forEach(e=>e[ev]=va(f));
+const seguro=(t,x,b)=>new Promise(r=>{const d=$('#dl');d.querySelector('h2').textContent=t;d.querySelector('p').textContent=x;const k=d.querySelectorAll('button');k[0].textContent=b;k.forEach(e=>e.onclick=()=>d.close(e.value));d.onclose=()=>r(d.returnValue=='1');d.returnValue='0';d.showModal()});
+const lineas=()=>P.lineas.map(l=>`<polyline class="l" points="${l.map(q=>q.join()).join(' ')}"/>`).join('');
+const vb=()=>`viewBox="-5 -5 ${P.largo+10} ${P.ancho+10}"`;
+const colores=()=>{document.body.style.setProperty('--t0',P.tonos[0][matchMedia('(prefers-color-scheme:dark)').matches?1:0]);document.body.style.setProperty('--t1',P.tonos[1][matchMedia('(prefers-color-scheme:dark)').matches?1:0])};
+
+/* ---------- inicio ---------- */
+const ESTADO={nuevo:'Sin analizar',analizando:'Analizando…',listo:'Ver informe',parado:'A medias',error:'No se pudo analizar'};
+async function inicio(){const d=await api('partidos');COL=d.colores;document.title=d.app;
+ const pasos=[['Elige el vídeo','El que grabaste con el móvil o la cámara.'],['Señala el campo','Unos clics sobre las líneas, una sola vez.'],['Déjalo trabajar','Tarda varias horas. Puedes dejarlo de noche.'],['Revisa y comparte','Corrige las jugadas y guarda el informe en PDF.']];
+ M.innerHTML=`<header class="p inicio"><div><h1>${d.partidos.length?'Tus partidos':'Del vídeo del partido al informe'}</h1><p>Todo se queda en este ordenador: el vídeo no se sube a internet.</p></div><div class="fila"><button id="nu" class="si gr">Nuevo partido</button></div></header>`+
+ (d.partidos.length?d.partidos.map(p=>`<button class="partido" data-id="${p.id}" style="background:linear-gradient(90deg,${p.tonos[0][0]} 50%,${p.tonos[1][0]} 50%)"><span>${h(p.nombres[0])}</span><em>${p.marcador?h(p.marcador):''}<small>${p.avance?`Analizando, ${Math.floor(p.avance.parte*100)} %`:ESTADO[p.estado]}</small><small>${new Date(p.creado*1000).toLocaleDateString('es',{day:'numeric',month:'short',year:'numeric'})}</small></em><span>${h(p.nombres[1])}</span></button>`).join('')
+ :`<div class="vacio"><svg viewBox="0 0 105 68" preserveAspectRatio="xMidYMid slice" fill="none" stroke="#fff" stroke-width=".3"><path d="M2 2H103V66H2ZM52.5 2V66M2 14H18V54H2M103 14H87V54H103M2 25H8V43H2M103 25H97V43H103"/><circle cx="52.5" cy="34" r="9.15"/></svg><ol>${pasos.map(x=>`<li><strong>${x[0]}</strong>${x[1]}</li>`).join('')}</ol></div>`)+
+ `<div class="p" style="padding-block:24px"><button id="sal">Cerrar Pizarra</button></div>`;
+ pon('.partido','onclick',e=>{location.hash='p/'+e.currentTarget.dataset.id});
+ pon('#nu','onclick',async()=>{const b=$('#nu');b.disabled=true;b.textContent='Elige el archivo en la otra ventana';try{const r=await api('nuevo',{});if(r.id){location.hash='p/'+r.id;return}}finally{b.disabled=false;b.textContent='Nuevo partido'}});
+ pon('#sal','onclick',async()=>{if(d.partidos.some(p=>p.avance)&&!await seguro('¿Parar el análisis?','Hay un partido analizándose. Lo que lleva hecho se guarda y podrás seguir otro día.','Parar y cerrar'))return;await api('salir',{});M.innerHTML='<header class="p inicio"><div><h1>Pizarra está cerrada</h1><p>Ya puedes cerrar esta ventana.</p></div></header>'});
+ if(d.partidos.some(p=>p.avance))reloj_t=setTimeout(va(async()=>{if(!location.hash.slice(1)&&!$('#dl').open)await inicio()}),5000)}
+
+/* ---------- un partido ---------- */
+const LISTO=[['informe','Informe'],['revisar','Revisar jugadas'],['datos','Datos']],NUEVO=[['datos','1. Equipos'],['campo','2. Campo'],['analisis','3. Análisis']];
+function marco(v,html){const t=P.estado=='listo'?LISTO:NUEVO;document.title=P.nombres.join(' – ');
+ M.innerHTML=`<nav class="p"><button id="vol">← Partidos</button><b>${h(P.nombres[0])} ${P.marcador?h(P.marcador):'–'} ${h(P.nombres[1])}</b><div class="tabs">${t.map(([k,n])=>`<button data-v="${k}" ${k==v?'aria-current="page"':''}>${n}</button>`).join('')}${P.estado=='listo'?'<button id="pdf" class="si">Guardar PDF</button>':''}</div></nav>${html}`;colores();
+ pon('#vol','onclick',()=>{location.hash=''});pon('.tabs [data-v]','onclick',e=>ir(e.currentTarget.dataset.v));
+ pon('#pdf','onclick',async()=>{const b=$('#pdf');b.disabled=true;b.textContent='Creando el PDF…';try{const r=await fetch(`/api/p/${P.id}/pdf`);if(!r.ok)throw Error((await r.json()).error);const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download=(r.headers.get('Content-Disposition').match(/"(.+)"/)||[])[1];a.click();avisa('PDF guardado en tu carpeta de descargas')}finally{b.disabled=false;b.textContent='Guardar PDF'}})}
+const ir=v=>{location.hash=`p/${P.id}/${v}`};
+const VISTAS={
+informe(){marco('informe',`<iframe src="/api/p/${P.id}/informe" title="Informe del partido"></iframe>`)},
+
+datos(){const listo=P.estado=='listo',todo=P.desde==0&&P.hasta>=P.duracion-1,ops=c=>Object.keys(COL).map(k=>`<option ${k==c?'selected':''}>${k}</option>`).join('');
+ const med=Math.max(0,P.duracion/2-60);
+ marco('datos',`<div class="p dos"><div class="foto"><span class="espera">Cargando la imagen…</span><img alt="Imagen del vídeo" src="/api/p/${P.id}/foto?t=${med}"></div>
+ <form id="f"><div class="bloque"><h2>¿Quién juega?</h2><p>${listo?'Los colores salen en el informe. Si los equipos están cambiados, pulsa «Intercambiar».':'Pon el color de la camiseta: así se sabe quién es quién.'}</p>
+ ${[0,1].map(i=>`<div class="eq"><i></i><label>Equipo<input id="n${i}" value="${h(P.equipos[i].nombre)}" placeholder="Nombre" maxlength="40"></label><label>Camiseta<select id="c${i}">${ops(P.equipos[i].color)}</select></label></div>`).join('')}
+ ${listo?'<button type="button" id="cam">Intercambiar equipos</button>':''}</div>
+ ${listo?`<div class="bloque"><div class="fila"><label class="crece">Resultado<input id="mar" value="${h(P.marcador)}" placeholder="2-1" maxlength="12"></label></div></div>
+ <div class="bloque"><h2>¿Hacia dónde atacaba <span id="q0"></span>?</h2><p>Visto desde la cámara. Si el vídeo incluye las dos partes, elige «No lo sé».</p>${[['izq','Hacia la izquierda'],['der','Hacia la derecha'],['','No lo sé']].map(([k,n])=>`<label class="op"><input type="radio" name="at" value="${k}" ${(P.ataca0||'')==k?'checked':''}>${n}</label>`).join('')}</div>`
+ :`<div class="bloque"><h2>¿Qué parte analizar?</h2><label class="op"><input type="radio" name="tr" value="t" ${todo?'checked':''}>El vídeo entero (${reloj(P.duracion)})</label><label class="op"><input type="radio" name="tr" value="p" ${todo?'':'checked'}>Solo un trozo</label>
+ <div id="tr" class="fila ${todo?'oc':''}"><label class="crece">Desde (min:seg)<input id="de" value="${reloj(P.desde)}"></label><label class="crece">Hasta<input id="ha" value="${reloj(todo?Math.min(P.duracion,120):P.hasta)}"></label></div>
+ <p style="margin-top:8px">Si es la primera vez, prueba con un par de minutos.</p></div>
+ <div class="bloque"><h2>Medidas del campo</h2><div class="fila"><label class="crece">Largo (m)<input id="la" type="number" min="80" max="125" step="0.5" value="${P.largo}"></label><label class="crece">Ancho (m)<input id="an" type="number" min="40" max="95" step="0.5" value="${P.ancho}"></label></div><p style="margin-top:8px">Si no las sabes, déjalas como están.</p></div>`}
+ <div class="fila"><button class="si gr">${listo?'Guardar':'Guardar y seguir'}</button><button type="button" id="bo" class="mal">Borrar partido</button></div></form></div>`);
+ const img=$('.foto img');img.onload=()=>$('.espera').remove();img.onerror=()=>$('.espera').textContent='No se encuentra el vídeo';
+ const pinta=()=>{[0,1].forEach(i=>$$('.eq i')[i].style.background=COL[$('#c'+i).value]);if($('#q0'))$('#q0').textContent=$('#n0').value||P.nombres[0]};pinta();$('#f').oninput=()=>{pinta();if($('#tr'))$('#tr').classList.toggle('oc',$('[name=tr]:checked').value=='t')};
+ pon('#cam','onclick',()=>{for(const k of['n','c']){const a=$('#'+k+0),b=$('#'+k+1);[a.value,b.value]=[b.value,a.value]}pinta();avisa('Intercambiados. Pulsa «Guardar».')});
+ const seg=t=>{const q=t.trim().split(':').map(Number);if(!t.trim()||q.some(x=>!(x>=0)))throw Error('Escribe el tiempo como minutos:segundos, por ejemplo 12:30');return q.reduce((a,x)=>a*60+x,0)};
+ pon('#f','onsubmit',async e=>{e.preventDefault();const d={equipos:[0,1].map(i=>({nombre:$('#n'+i).value,color:$('#c'+i).value}))};
+  if(listo){d.marcador=$('#mar').value;d.ataca0=$('[name=at]:checked').value||null}
+  else{const t=$('[name=tr]:checked').value=='t';d.desde=t?0:seg($('#de').value);d.hasta=t?P.duracion:seg($('#ha').value);if(+$('#la').value!=P.largo)d.largo=+$('#la').value;if(+$('#an').value!=P.ancho)d.ancho=+$('#an').value}
+  P=await api(`p/${P.id}/editar`,d);listo?ir('informe'):ir(P.vistas.length?'analisis':'campo')});
+ $('#f').noValidate=true;
+ pon('#bo','onclick',async()=>{if(await seguro('¿Borrar este partido?','Se borran su análisis, tus correcciones y el informe. El vídeo no se toca. No se puede deshacer.','Borrar partido')){await api(`p/${P.id}/borrar`,{});location.hash=''}})},
+
+campo(){let t=P.duracion/2,pts=[],act=null,res=null,n=0;const K=Object.entries(P.claves);
+ marco('campo',`<div class="p dos"><div><div class="foto"><span class="espera">Cargando…</span><img alt="Imagen del vídeo para señalar el campo"><svg viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg></div>
+ <div class="fila" style="margin-top:10px"><button data-s="-10">−10 s</button><input class="crece" id="ti" type="range" aria-label="Momento del vídeo" min="0" max="${Math.max(1,P.duracion-1)}" step="1" value="${t}" style="width:auto"><button data-s="10">+10 s</button><span id="tx"></span></div></div>
+ <div><h2 id="ms"></h2><p id="me"></p><svg class="plano" ${vb()} role="group" aria-label="Plano del campo">${lineas()}<g id="ks"></g></svg>
+ <div class="fila" style="margin:14px 0"><button id="ok" class="si" disabled>Guardar este momento</button><button id="des">Quitar el último punto</button></div>
+ <div id="gu" class="bloque"></div></div></div>`);
+ const img=$('.foto img'),sv=$('.foto svg'),L=$('#lupa');
+ const foto=()=>{const e=$('.espera');e.style.display='';e.textContent='Cargando…';pts=[];act=res=null;img.src=`/api/p/${P.id}/foto?t=${t}`;$('#ti').value=t;$('#tx').textContent=reloj(t);ver()};
+ img.onload=()=>{$('.espera').style.display='none'};img.onerror=()=>{$('.espera').textContent='No se pudo cargar esta imagen'};
+ function ver(){$('#ks').innerHTML=K.map(([k,q])=>{const i=pts.findIndex(x=>x.nombre==k);return`<g data-k="${k}" tabindex="0" role="button" aria-label="${k}"><circle class="kt" cx="${q[0]}" cy="${q[1]}" r="3"/><circle class="k ${i>=0?'on':act==k?'act':''}" cx="${q[0]}" cy="${q[1]}" r="${i>=0||act==k?2.6:1.3}"/>${i>=0?`<text x="${q[0]}" y="${q[1]+1.4}">${i+1}</text>`:''}</g>`}).join('');
+  pon('#ks g','onclick',e=>{const k=e.currentTarget.dataset.k;pts=pts.filter(x=>x.nombre!=k);act=k;calc()});$$('#ks g').forEach(g=>g.onkeydown=e=>{if(e.key=='Enter'||e.key==' '){e.preventDefault();g.onclick({currentTarget:g})}});
+  const er=res&&res.errores||[];
+  sv.innerHTML=(res&&res.lineas||[]).map(l=>`<polyline points="${l.map(q=>q[0]*1000+','+q[1]*1000).join(' ')}" fill="none" stroke="#ff2fd0" stroke-width="2.5" vector-effect="non-scaling-stroke"/>`).join('');
+  $$('.foto .pt').forEach(e=>e.remove());pts.forEach((q,i)=>{const s=document.createElement('span');s.className='pt';s.textContent=i+1;s.style.cssText=`position:absolute;left:${q.x*100}%;top:${q.y*100}%;transform:translate(-50%,-50%);width:22px;height:22px;border-radius:50%;font:700 13px/20px inherit;line-height:20px;text-align:center;color:#fff;border:1px solid #fff;pointer-events:none;background:${er[i]>1?'#c00':'#d400a8'}`;$('.foto').append(s)});
+  const peor=er.length?er.indexOf(Math.max(...er)):-1,bien=res&&res.ok;
+  $('#ms').textContent=act?'Ahora haz clic en ese mismo punto de la foto':pts.length?'Elige otro punto del plano':'Elige un punto en el plano';
+  $('#me').textContent=act?'Usa la lupa para acertar. La banda de abajo del plano es la más cercana a la cámara. Si el punto no se ve, elige otro.':bien?(er[peor]>1?`El punto ${peor+1} no encaja con los demás. Pulsa sobre él en el plano y vuelve a marcarlo.`:pts.length<5?'Comprueba que las líneas rosas caen sobre las del campo. Añade un quinto punto para asegurarte.':'Si las líneas rosas caen sobre las del campo, guárdalo.'):res&&res.mensaje?res.mensaje+'.'.repeat(!res.mensaje.endsWith('.')):'Necesitas al menos 4 puntos repartidos: esquinas, áreas, centro… Si aquí no se ven bastantes, mueve el vídeo a otro momento.';
+  $('#ok').disabled=!bien||er[peor]>3;$('#des').disabled=!pts.length;
+  $('#gu').innerHTML=`<h2>${P.vistas.length?`${P.vistas.length} ${P.vistas.length>1?'momentos guardados':'momento guardado'}`:'Todavía no hay nada guardado'}</h2><p>${P.vistas.length?h(P.vistas.map(reloj).join(' · '))+'. ':''}Si la cámara gira, guarda 2 o 3 momentos: uno mirando a cada área y otro al centro.</p>${P.vistas.length?'<div class="fila"><button id="sig" class="si">Seguir al análisis</button><button id="lim" class="mal">Empezar de cero</button></div>':''}`;
+  pon('#sig','onclick',()=>ir('analisis'));pon('#lim','onclick',async()=>{if(await seguro('¿Borrar lo señalado?','Se borran todos los momentos guardados de este campo.','Borrar')){P=await api(`p/${P.id}/sincampo`,{});ver()}})}
+ async function calc(){const m=++n;ver();if(pts.length){const r=await api(`p/${P.id}/calibrar`,{t,puntos:pts});if(m!=n)return;res=r}else res=null;ver()}
+ sv.onclick=va(async e=>{if(!act)return avisa('Primero elige en el plano qué punto vas a señalar');const r=sv.getBoundingClientRect();pts.push({nombre:act,x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height});act=null;L.style.display='none';await calc()});
+ sv.onmousemove=e=>{if(!act)return;const r=sv.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,z=4;L.style.cssText=`display:block;left:${e.clientX+(e.clientX+210>innerWidth?-195:25)}px;top:${Math.max(4,Math.min(innerHeight-180,e.clientY-85))}px;background-image:url("${img.src}");background-size:${r.width*z}px ${r.height*z}px;background-position:${82-x*z}px ${82-y*z}px`};sv.onmouseleave=()=>L.style.display='none';
+ const mueve=async x=>{x=Math.max(0,Math.min(P.duracion-1,x));if(pts.length&&!await seguro('¿Cambiar de momento?','Los puntos que has marcado en esta imagen se pierden si no la guardas antes.','Cambiar')){$('#ti').value=t;return}t=x;foto()};
+ $('#ti').oninput=()=>$('#tx').textContent=reloj(+$('#ti').value);$('#ti').onchange=va(()=>mueve(+$('#ti').value));pon('[data-s]','onclick',e=>mueve(t+ +e.currentTarget.dataset.s));
+ pon('#des','onclick',()=>{pts.pop();act=null;return calc()});
+ pon('#ok','onclick',async()=>{await api(`p/${P.id}/calibrar`,{t,puntos:pts,guardar:true});P=await api('p/'+P.id);pts=[];res=null;ver();avisa('Guardado. Puedes señalar otro momento o seguir al análisis.')});
+ limpiar=()=>L.style.display='none';foto()},
+
+analisis(){const a=P.avance,min=(P.hasta-P.desde)/60;
+ const cab=a?null:P.estado=='error'?['No se pudo analizar',P.error]:P.estado=='parado'?['El análisis se quedó a medias','Lo que ya estaba hecho se conserva: sigue por donde iba.']:!P.vistas.length?['Falta señalar el campo','Sin eso no se puede saber en qué sitio está cada jugador.']:['Todo listo para analizar',`Se van a analizar ${dura(min)} de vídeo.`];
+ marco('analisis',a?`<div class="p marcha"><b class="n">${Math.floor(a.parte*100)}<small> %</small></b><div class="barra" role="progressbar" aria-valuenow="${Math.floor(a.parte*100)}" aria-label="Avance del análisis"><i style="width:${a.parte*100}%"></i></div><h1>${h(a.fase)}</h1><p>${a.quedan!=null?`Quedan unos ${dura(a.quedan)}. `:a.parte<.01?'Los primeros minutos no se mueve el contador: es normal. ':''}Puedes cerrar esta ventana: el análisis sigue mientras el ordenador esté encendido. Si se corta, no se pierde lo hecho.</p><button id="par">Parar</button></div>`
+ :`<div class="p marcha"><h1>${h(cab[0])}</h1><p>${h(cab[1])}</p>${P.vistas.length?`<p>Tarda bastante más de lo que dura el vídeo: en un ordenador sin tarjeta gráfica potente, unas 4 veces más. Al empezar verás cuánto queda.</p><button id="emp" class="si gr">${P.estado=='nuevo'?'Empezar el análisis':P.estado=='parado'?'Seguir':'Probar otra vez'}</button>`:'<button id="cp" class="si gr">Señalar el campo</button>'}</div>`);
+ pon('#emp','onclick',async()=>{P=await api(`p/${P.id}/analizar`,{});VISTAS.analisis()});pon('#cp','onclick',()=>ir('campo'));
+ pon('#par','onclick',async()=>{if(await seguro('¿Parar el análisis?','Podrás seguir más tarde por donde iba.','Parar')){await api(`p/${P.id}/parar`,{})}});
+ if(a){const id=P.id;reloj_t=setTimeout(async function mira(){if($('#dl').open){reloj_t=setTimeout(mira,1500);return}try{const q=await api('p/'+id);if(!P||P.id!=id||!location.hash.endsWith('analisis')&&location.hash.split('/').length>2)return;P=q;if(P.estado=='listo')location.hash=`p/${id}/informe`;else VISTAS.analisis()}catch(e){avisa(e.message);reloj_t=setTimeout(mira,4000)}},1500)}},
+
+revisar(){let J=P.jugadas,s=J.find(j=>!j.estado&&j.auto)||J[0]||null,hasta=null,filtro='';
+ marco('revisar',`<div class="p rev"><div><video id="v" controls preload="metadata" muted src="/api/p/${P.id}/video"></video><div class="tira" id="tira" role="presentation"></div>
+ <div class="fila"><button data-d="-5">−5 s</button><button data-d="5">+5 s</button><button data-r="0.5">Lento</button><button data-r="1">Normal</button><button data-r="2">Rápido</button><span id="tt" style="margin-left:auto;font-variant-numeric:tabular-nums"></span></div>
+ <h2 style="margin-top:20px">¿Falta alguna? Páusalo en la jugada y añádela</h2><div class="mas">${[0,1].map(i=>`<div><h3><i class="e${i}"></i>${h(P.nombres[i])}</h3><div class="fila">${Object.entries(TIPO).map(([k,n])=>`<button data-n="${k}" data-e="${i}">${n}</button>`).join('')}</div></div>`).join('')}</div></div>
+ <div><div id="sel"></div><div class="fila" style="margin-bottom:8px"><h2 class="crece" id="cu"></h2><select id="fi" aria-label="Qué jugadas mostrar" style="width:auto"><option value="">Todas</option><option value="p">Sin revisar</option>${Object.entries(TIPO).map(([k,n])=>`<option value="${k}">${n}</option>`).join('')}</select></div><div class="lista" id="li"></div></div></div>`);
+ const v=$('#v');v.onerror=()=>avisa(P.hay_video?'Este navegador no puede reproducir el vídeo. Conviértelo a MP4 (H.264) para poder revisarlo.':'No se encuentra el vídeo: ¿lo has movido?');
+ v.ontimeupdate=()=>{const u=$('#tira u');if(u)u.style.left=100*(v.currentTime-P.desde)/(P.hasta-P.desde)+'%';$('#tt').textContent=reloj(v.currentTime)+' de '+reloj(P.duracion);if(hasta!=null&&v.currentTime>=hasta){hasta=null;v.pause()}};
+ const pon_en=j=>{v.currentTime=Math.max(0,j.t-2.5);hasta=j.fin+2;v.play().catch(()=>{})};
+ const elige=(j,ver=true)=>{s=j;pinta();if(j&&ver)pon_en(j);const e=$('#li [aria-current]'),l=$('#li');if(e)l.scrollTop=e.offsetTop-l.offsetTop-60};
+ async function guarda(j,quitar=false){J=P.jugadas=(await api(`p/${P.id}/jugada`,{jugada:j,quitar})).jugadas;s=J.find(x=>x.id==j.id)||null}
+ const sigue=()=>{const i=J.indexOf(s),q=J.slice(i+1).find(j=>!j.estado)||J.find(j=>!j.estado);if(q)elige(q);else{pinta();avisa('Has revisado todas las jugadas. El informe ya está al día.')}};
+ function pinta(){const au=J.filter(j=>j.auto),X=t=>100*(t-P.desde)/(P.hasta-P.desde);
+  $('#cu').textContent=au.length?`${au.filter(j=>j.estado).length} de ${au.length} revisadas`:'Jugadas';
+  $('#tira').innerHTML=J.map(j=>`<i class="e${j.equipo} ${j.estado=='no'?'no':''} ${j==s?'sel':''}" style="left:${X(j.t)}%"></i>`).join('')+`<u style="left:${X(v.currentTime||P.desde)}%"></u>`;
+  const L=J.filter(j=>!filtro||(filtro=='p'?!j.estado:j.tipo==filtro));
+  $('#li').innerHTML=L.map(j=>`<button data-j="${h(j.id)}" class="${j.estado}" ${j==s?'aria-current="true"':''}><time>${reloj(j.t)}</time><i class="e${j.equipo}"></i><span>${TIPO[j.tipo]}</span><small>${j.auto?{'':'Sin revisar',ok:'Correcta',no:'Descartada'}[j.estado]:'Añadida'}</small></button>`).join('')||'<p style="padding:16px 0">No hay jugadas aquí.</p>';
+  pon('#li button','onclick',e=>elige(J.find(j=>j.id==e.currentTarget.dataset.j)));
+  if(!s){$('#sel').innerHTML='';return}
+  const o=s.origen,d=s.destino,pase=s.tipo=='pase',pt=pase?o:d||o;
+  $('#sel').innerHTML=`<div class="sel"><h2>${TIPO[s.tipo]} de ${h(P.nombres[s.equipo])}, ${reloj(s.t)}</h2>
+  <div class="fila" style="margin:10px 0">${s.auto?`<button id="bien" class="si">Es correcta</button><button id="mal">No ocurrió</button>`:'<button id="mal">Quitar</button>'}<button id="otra">Ver otra vez</button></div>
+  <div class="fila" style="margin-bottom:10px"><select id="sti" aria-label="Qué fue" class="crece" style="width:auto">${Object.entries(TIPO).map(([k,n])=>`<option value="${k}" ${k==s.tipo?'selected':''}>${n}</option>`).join('')}</select><select id="seq" aria-label="De qué equipo" class="crece" style="width:auto">${[0,1].map(i=>`<option value="${i}" ${i==s.equipo?'selected':''}>${h(P.nombres[i])}</option>`).join('')}</select></div>
+  <svg class="plano" id="sit" ${vb()} style="cursor:crosshair">${lineas()}${pase&&o&&d?`<path d="M${o}L${d}" stroke="var(--t${s.equipo})" stroke-width="1"/><circle cx="${d[0]}" cy="${d[1]}" r="1.8" fill="var(--t${s.equipo})"/>`:''}${pt?`<circle cx="${pt[0]}" cy="${pt[1]}" r="1.8" fill="${pase?'var(--bg)':`var(--t${s.equipo})`}" stroke="var(--t${s.equipo})" stroke-width=".8"/>`:''}</svg>
+  <p style="font-size:14px;margin:6px 0 0">${pase?(o&&!d?'Ahora haz clic donde se recibió.':'Clic en el campo para cambiar de dónde a dónde fue.'):'Clic en el campo para poner dónde fue.'}${s.auto?'':' Es opcional.'}</p></div>`;
+  pon('#bien','onclick',async()=>{await guarda({...s,estado:'ok'});sigue()});
+  pon('#mal','onclick',async()=>{const a=s.auto;await guarda(s,true);a?sigue():pinta()});
+  pon('#otra','onclick',()=>pon_en(s));
+  pon('#sti','onchange',async e=>{const n={...s,tipo:e.target.value,estado:'ok'};if(n.tipo!='pase'&&n.destino)n.origen=n.destino;await guarda(n);pinta()});
+  pon('#seq','onchange',async e=>{await guarda({...s,equipo:+e.target.value,estado:'ok'});pinta()});
+  $('#sit').onclick=va(async e=>{const c=$('#sit'),q=new DOMPoint(e.clientX,e.clientY).matrixTransform(c.getScreenCTM().inverse()),x=[q.x,q.y];
+   await guarda({...s,estado:'ok',...(!pase?{origen:x,destino:x}:s.origen&&!s.destino?{destino:x}:{origen:x,destino:null})});pinta()})}
+ $('#fi').onchange=e=>{filtro=e.target.value;pinta()};
+ $('#tira').onclick=e=>{const r=$('#tira').getBoundingClientRect(),t=P.desde+(e.clientX-r.left)/r.width*(P.hasta-P.desde),c=J.reduce((a,j)=>!a||Math.abs(j.t-t)<Math.abs(a.t-t)?j:a,null);if(c&&Math.abs(c.t-t)<(P.hasta-P.desde)*6/r.width)elige(c);else{hasta=null;v.currentTime=t}};
+ pon('[data-d]','onclick',e=>{hasta=null;v.currentTime=Math.max(0,v.currentTime+ +e.currentTarget.dataset.d)});pon('[data-r]','onclick',e=>{v.playbackRate=+e.currentTarget.dataset.r});
+ pon('[data-n]','onclick',async e=>{const b=e.currentTarget.dataset,t=v.currentTime;v.pause();hasta=null;await guarda({id:'m'+Date.now(),t,fin:t,tipo:b.n,equipo:+b.e,estado:'ok',origen:null,destino:null});pinta();elige(s,false);avisa(`${TIPO[b.n]} de ${P.nombres[+b.e]} añadido en ${reloj(t)}`)});
+ v.onloadedmetadata=()=>{if(s){v.currentTime=Math.max(0,s.t-2.5)}};
+ pinta()}
+};
+async function ruta(){clearTimeout(reloj_t);limpiar();limpiar=()=>{};const[k,id,v]=location.hash.slice(1).split('/');
+ try{if(k!='p')return await inicio();
+  if(!Object.keys(COL).length)COL=(await api('partidos')).colores;
+  P=await api('p/'+id);const listo=P.estado=='listo',ok=(listo?LISTO:NUEVO).map(x=>x[0]);
+  VISTAS[P.avance?'analisis':ok.includes(v)?v:listo?'informe':P.estado=='nuevo'?'datos':'analisis']()}
+ catch(e){avisa(e.message);if(k=='p'&&e.message=='Eso ya no existe')location.hash=''}}
+onhashchange=ruta;ruta()}
+</script></body></html>

@@ -1,0 +1,2 @@
+# Windows necesita CRLF en los .bat, también al descargar el ZIP de GitHub
+*.bat -text

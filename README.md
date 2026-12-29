@@ -1,22 +1,49 @@
 # Computer Vision Fútbol
 
-Detección y tracking de jugadores, asignación de equipos por color de camiseta, posición de cada jugador en metros sobre el campo (homografía) y reconstrucción de la trayectoria del balón en vídeos de fútbol, usando un modelo YOLO preentrenado en COCO.
+Detección y tracking de jugadores, asignación de equipos por color de camiseta, posición de cada jugador en metros sobre el campo (homografía) y reconstrucción de la trayectoria del balón en vídeos de fútbol, usando un modelo YOLO preentrenado en COCO. El resultado es un informe del partido por equipos, en HTML o PDF.
+
+## La aplicación
+
+En Windows, haz doble clic en **`Abrir Pizarra.bat`** (necesita Python; la primera vez pregunta si instala lo que falta). En otros sistemas: `python src/app.py`.
+
+1. **Nuevo partido.** Elige el vídeo, escribe los equipos y el color de sus camisetas, y decide si analizar todo o un trozo.
+2. **Señala el campo.** Elige un punto en el plano y haz clic en el mismo punto de la imagen. Con 4 o más aparecen las líneas del campo para comprobar que encajan.
+3. **Análisis.** Tarda unas 4 veces lo que dura el vídeo en un portátil con gráfica integrada. Muestra el tiempo que queda y, si se corta, sigue por donde iba.
+4. **Revisar jugadas.** El programa salta a cada jugada que ha detectado y se confirma, se corrige o se descarta. Las que faltan, y los tiros y goles, que no se detectan solos, se añaden parando el vídeo.
+5. **Informe.** Se actualiza con cada corrección y se guarda en PDF.
+
+Todo ocurre en tu ordenador: el vídeo no se copia ni se sube a ningún sitio, y la página solo responde a ese equipo. Los partidos se guardan en `data/partidos/`. Para revisar las jugadas, el navegador tiene que poder reproducir el vídeo (MP4 H.264 o WebM).
+
+El resto de este documento explica cómo funciona por dentro y cómo usar cada paso desde la terminal.
 
 ## Estructura
 
 ```
 Computer_Vision_Futbol/
+├── Abrir Pizarra.bat         Abre la aplicación en Windows
 ├── src/
-│   ├── detector.py           Detección + tracking de jugadores, equipos y balón
+│   ├── app.py                La aplicación: servidor local que une todos los pasos
+│   ├── partidos.py           Guarda los partidos, lanza el análisis y aplica las correcciones
+│   ├── web/index.html        Las pantallas de la aplicación
+│   ├── detector.py           Programa principal: une los pasos y escribe tablas y vídeo
+│   ├── extraccion.py         Lectura del vídeo y detección de personas y balón (lo lento)
+│   ├── seguimiento.py        Tracker: posición en el campo + camiseta
+│   ├── equipos.py            Equipos por color y filtro de no-jugadores
 │   ├── calibrar_campo.py     Calibración manual del campo (píxeles -> metros)
 │   ├── campo.py              Modelo del campo, homografía y seguimiento de la cámara
 │   ├── ball_trajectory.py    Trayectoria del balón a partir de las candidatas
 │   ├── unir_tracks.py        Une los trozos de track del mismo jugador (jugador_id)
 │   ├── eventos.py            Posesión, pases y pérdidas
-│   └── estadisticas.py       Distancia y velocidades a partir de posiciones en metros
+│   ├── informe.py            Informe del partido con gráficos (HTML y PDF)
+│   ├── estadisticas.py       Distancia y velocidades a partir de posiciones en metros
+│   ├── etiquetar_balon.py    Página local para marcar el balón en imágenes del partido
+│   └── entrenar_balon.py     Afina el detector de balón con esas imágenes y lo compara con COCO
+├── tests/                    Pruebas automáticas con datos sintéticos
 ├── models/                   Pesos YOLO (se descargan solos la primera vez)
 ├── data/                     Vídeos de entrada y sus calibraciones
 ├── outputs/
+│   ├── informes/             Informes en HTML y PDF
+│   ├── crudo/                Detecciones guardadas, para repetir el análisis sin releer el vídeo
 │   ├── videos/               Vídeos anotados y de revisión
 │   └── csv/                  Tablas de detecciones, tracks, frames, candidatas y trayectorias
 └── requirements.txt
@@ -53,15 +80,12 @@ Todos los comandos se ejecutan desde la raíz del proyecto. Sustituye `data/mi_v
    python src/detector.py --source data/mi_video.mp4 --target prueba.mp4 --calibracion data/mi_video_calibracion.json
    ```
 
-   Opciones útiles: `--start-seconds`, `--max-seconds`, `--imgsz`, `--clusters`, `--csv-dir`, `--model`.
-   El balón se busca en una pasada aparte a más resolución (`--ball-imgsz`, 1920 por defecto): a 960 px un balón en vídeo 4K ocupa 4-5 píxeles y el modelo no lo ve.
+   Opciones útiles: `--start-seconds`, `--max-seconds`, `--sin-video` (solo tablas, más rápido), `--csv-dir`, `--model`.
 
-   **Velocidad.** Todo corre en CPU. Por defecto:
-   - se analizan 30 frames por segundo (`--fps-proceso`; en un vídeo de 60 fps, uno de cada dos);
-   - la pasada del balón usa OpenVINO si está instalado (`pip install openvino`; `--motor pytorch` para no usarlo), unas 1,5-2 veces más rápido; el modelo se exporta una vez a `models/`;
-   - el vídeo anotado se escribe a 1920 px de ancho como mucho (`--ancho-salida`).
+   **Velocidad.** Jugadores y balón se detectan en una sola pasada a 1920 px. Si OpenVINO (`pip install openvino`) reconoce la tarjeta gráfica, la usa (`--dispositivo cpu` para evitarlo); el modelo se exporta una vez a `models/`. Leer, detectar y seguir la cámara van en paralelo. En un portátil con Ryzen 5 5600H y gráfica AMD, un vídeo 4K a 60 fps tarda unos 145 ms por frame analizado (antes, casi 600): unos 4-5 minutos por minuto de partido, a 30 frames por segundo.
 
-   Al terminar, el detector muestra cuánto tiempo se ha ido en cada etapa. En 4K sigue siendo lento (decenas de veces la duración del vídeo en un portátil): grabar en 1080p ayuda mucho.
+   La detección se guarda en `outputs/crudo/` por bloques de un minuto: si se corta, el mismo comando sigue por donde iba (51 minutos en 4K tardan unas 4 horas y media). Al repetir el mismo tramo solo se recalculan seguimiento y equipos (unos 2 minutos para 5 de partido). La primera vez con cada vídeo se recorren además 40 frames repartidos por todo el partido para aprender los colores (unos 2 minutos en 4K), y se guardan junto al vídeo.
+
    Con calibración: `--lineas-campo` dibuja las líneas proyectadas (para revisar que no se desvían), `--sin-minimapa` quita el minimapa y `--margen-campo` ajusta cuántos metros fuera de las líneas sigue contando alguien como jugador.
 
 3. **Trayectoria del balón.** Lee `<nombre>_ball_candidates.csv` y escribe `<nombre>_ball_trajectory.csv` en la misma carpeta:
@@ -75,6 +99,16 @@ Todos los comandos se ejecutan desde la raíz del proyecto. Sustituye `data/mi_v
    ```powershell
    python src/eventos.py --detecciones outputs/csv/prueba_detecciones.csv --video data/mi_video.mp4 --out-video prueba_eventos.mp4
    ```
+
+5. **Informe.** Necesita los pasos 2 y 3 con calibración (el 4 no hace falta). Escribe `outputs/informes/<nombre>.html`, que se abre sin conexión, y con `--pdf` también el PDF:
+
+   ```powershell
+   python src/informe.py --nombre prueba --equipo0 "Rojos CF" --equipo1 "Azules CF" --marcador "2-1" --pdf
+   ```
+
+   El equipo 0 es siempre el de camiseta más rojiza. Con `--ataca0 izq` o `--ataca0 der` los tercios del campo se llaman defensa, medio y ataque.
+
+**Pruebas:** `python -m unittest discover tests` (menos de un segundo, sin vídeo).
 
 ## Archivos de salida (`outputs/csv/`)
 
@@ -102,44 +136,73 @@ Los CSV usan `;` como separador y coma decimal (se abren bien en Excel en españ
 ## Balón: cómo se elige la trayectoria
 
 1. `detector.py` guarda todas las candidatas a balón con confianza baja (0,05), no solo la mejor de cada frame.
-2. Con calibración, cada candidata se guarda también en coordenadas estabilizadas: las del primer frame calibrado, con el giro y el zoom de la cámara descontados. Los focos del estadio o las picas del campo, que el modelo confunde con el balón, se quedan quietos en esas coordenadas aunque la cámara se mueva.
-3. `ball_trajectory.py` elimina lo que está quieto mucho tiempo en esas coordenadas y, además, las luces lejanas: candidatas casi quietas en la imagen durante ~1 s cuya proyección cae fuera del campo (un balón parado en un saque no se elimina porque cae dentro). Después busca la secuencia de candidatas más coherente con la velocidad máxima del balón (programación dinámica). Los parámetros se ajustan solos a la resolución y los fps del vídeo.
+2. Con calibración, cada candidata se guarda también en coordenadas estabilizadas: las de la vista más centrada del vídeo, con el giro y el zoom de la cámara descontados. Los focos del estadio o las picas del campo, que el modelo confunde con el balón, se quedan quietos en esas coordenadas aunque la cámara se mueva.
+   Además se marca lo que está quieto en el mundo aunque la cámara gire (se comprueba en los frames vecinos con la homografía) y lo que cae sobre el cuerpo de una persona (caras, guantes, dorsales).
+3. `ball_trajectory.py` descarta lo marcado como quieto fuera del campo, da menos peso a lo que está sobre un cuerpo o en el aire, elimina lo que está quieto mucho tiempo en esas coordenadas y, además, las luces lejanas: candidatas casi quietas en la imagen durante ~1 s cuya proyección cae fuera del campo (un balón parado en un saque no se elimina porque cae dentro). Después busca la secuencia de candidatas más coherente con la velocidad máxima del balón (programación dinámica). Los parámetros se ajustan solos a la resolución y los fps del vídeo.
 
 Revisión manual en 40 frames de un tramo de 20 s (uno cada 0,5 s) en vídeo 4K grabado de noche: el balón estaba bien localizado en 14 frames con el método anterior (960 px, sin estabilizar), en 34 con el actual analizando los 60 fps y en 30 analizando 30 fps (la opción por defecto, unas 2 veces más rápida). Es una muestra pequeña revisada a ojo, no una evaluación formal.
 
-## Identidad de jugadores: unir tracks
+En otro tramo, elegido sin haberlo usado para ajustar nada, la trayectoria seguía una farola; con las marcas anteriores sigue el balón en 7 de las 8 posiciones revisadas. Aun así, en ese tramo solo hay posición del balón en un tercio de los frames: es la parte más débil del sistema.
 
-El tracker pierde a un jugador cuando queda tapado o no se detecta durante medio segundo, y al reaparecer le da un ID nuevo: en un tramo de 20 s con unas 17 personas a la vista salían 139 tracks. Cambiar los parámetros de ByteTrack o descontar el movimiento de la cámara apenas cambia esto.
+### Afinar el detector con imágenes propias
 
-Con calibración, `detector.py` llama al final a `unir_tracks.py`, que une el final de un track con el comienzo de otro si son del mismo equipo, el hueco es de menos de 2 s y el jugador pudo llegar corriendo de un sitio al otro. Si hay otra opción casi igual de buena (varios compañeros juntos), no une: es preferible un ID partido a uno mezclado. Añade la columna `jugador_id` a `_detecciones.csv` y escribe `<nombre>_jugadores.csv` con distancia y velocidades por jugador. También se puede ejecutar aparte:
+1. Guarda imágenes del partido (1920x1080) en `data/balon/img/<frame>.jpg` y, si quieres ver el movimiento, `<frame>_b.jpg` con un instante posterior.
+2. `python src/etiquetar_balon.py` abre una página local para marcar el balón con un clic. Cada respuesta se guarda al momento en `data/balon/etiquetas.json`. Para marcar solo una tanda nueva, pon sus frames en `data/balon/lote.json` (`["000120", ...]`); con `--todas` se ven todas.
+3. `python src/entrenar_balon.py` afina el modelo COCO en la CPU, guarda `models/balon_partido.pt` y lo compara con el original. El último minuto de cada 5 se reserva para esa comparación y no se usa para entrenar.
+4. Para usarlo: `python src/detector.py ... --ball-model models/balon_partido.pt` (añade una segunda pasada por frame).
 
-```
-python src/unir_tracks.py --detecciones outputs/csv/prueba_detecciones.csv
-```
+Resultado con 276 imágenes marcadas de un partido, en las 87 reservadas (46 con balón):
 
-**Tracks mezclados.** En los barullos, el tracker a veces salta de un jugador a otro del equipo rival y el mismo ID pasa de una camiseta a otra. `detector.py` guarda el color de cada aparición y parte el track donde el color cambia de un equipo al otro durante al menos 0,25 s. Solo cuentan los frames en los que el color está claramente más cerca de un equipo que del otro: una camiseta roja movida o con sombra puede verse rosada y no debe provocar un corte. En el tramo de 20 s había 7 saltos así (revisados a ojo); se detectan 6, sin ningún corte falso. Comparando con etiquetas puestas a mano a cada track, las apariciones de jugadores con el equipo equivocado bajan del 2,2 % al 0,1 %, y ya no hay ningún `jugador_id` que mezcle a jugadores de los dos equipos (antes había 5).
+| Confianza mínima | COCO: encontrados | COCO: falsos por imagen | Afinado: encontrados | Afinado: falsos por imagen |
+|---|---|---|---|---|
+| 0,05 | 23 | 2,11 | 27 | 0,78 |
+| 0,25 | 16 | 0,52 | 23 | 0,14 |
+| 0,5 | 9 | 0,09 | 20 | 0,05 |
 
-**No-jugadores.** El árbitro, los suplentes con peto y algún espectador tienen a veces un color parecido al de un equipo, y el voto por mayoría los metía en él. Después de partir los tracks, `detector.py` marca como `otros` todo track que cumpla alguna de estas condiciones:
-- la caja toca el borde inferior de la imagen en al menos la mitad de sus apariciones (espectador en primer plano);
-- el color `otros` aparece en al menos el 30 % de sus apariciones con color (árbitro);
-- su posición mediana queda fuera de las líneas del campo (suplente o jugador calentando en la banda).
+- **Trayectoria.** En 48 instantes repartidos por dos tramos y revisados a ojo, los aciertos pasan de 13 a 16 y los falsos (luces, botas, marcas del césped) de 12 a 1. El balón sigue sin localizarse en torno a la mitad del tiempo.
+- **Tiempo.** La segunda pasada añade unos 90 ms por frame.
+- **Segunda tanda, sin mejora.** Se marcaron 195 imágenes más, tomadas de huecos en los que la trayectoria perdía el balón. Solo se veía en 66: en dos de cada tres está tapado o no se distingue, y ahí ningún detector puede encontrarlo. Al reentrenar con ellas, en las 142 imágenes reservadas (62 con balón) y con un máximo de 0,25 falsos por imagen, el modelo nuevo encuentra 27 y el anterior 30, así que se mantiene el anterior. Detectar sobre la imagen 4K a 2560 o 3840 px tampoco cambia el resultado de forma clara (32 y 31) y es más lento.
+- El modelo aprende el balón, la cámara y la luz de ese partido. En otro campo hay que comprobarlo y, probablemente, marcar imágenes nuevas.
 
-En el tramo de 20 s, las apariciones de no-jugadores con equipo bajan de 122 (6 tracks) a 18 (1 track), y ningún jugador acaba marcado como `otros`. Los pases y las pérdidas detectados no cambian. Sigue fallando un suplente con peto que calienta justo dentro de la línea de banda: su color es el del equipo azul y su posición es la de un jugador.
+## Seguimiento, equipos e identidad
 
-Estas reglas dependen de la cámara. Con una cámara baja en la banda, un jugador cercano a ella también podría tocar el borde inferior.
+**Tracker propio.** ByteTrack solo mira cuánto se solapan las cajas, y en los barullos saltaba de una persona a otra: del árbitro a un jugador, de un equipo al rival. `seguimiento.py` predice a cada persona en metros sobre el campo (el giro de la cámara no cuenta como movimiento) y nunca continúa un track con alguien de otra camiseta. Si duda, corta.
 
-Resultado en ese tramo (antes de partir tracks por color): 139 tracks -> 113 jugadores; revisando a ojo 26 uniones, unas 22 eran correctas. Sin esta prudencia se llegaba a 62, pero un tercio de las uniones mezclaba a jugadores distintos. Las estadísticas por jugador todavía no son fiables; las de equipo, sí. Para identificar a un jugador durante todo el partido hará falta apariencia (dorsal) además de posición.
+**Equipos.** K-means sobre el color medio del torso, aprendido de todo el partido y solo con quien está dentro del campo. La luminosidad pesa menos que el tono, para que un dorsal blanco o una sombra no cambien a nadie de equipo. Cada track vota con los frames en que el color es claro y nadie lo tapa.
+
+**No-jugadores.** Queda como `otros` quien toca el borde inferior de la imagen en al menos la mitad de sus apariciones (público en primer plano), quien lleva otro color en al menos el 30 % (árbitro, petos) y quien está de mediana fuera de las líneas (banquillo). La primera regla depende de la cámara: con una cámara baja en la banda, un jugador cercano también podría tocar el borde.
+
+Resultados, revisados a ojo y con muestras pequeñas:
+- En el tramo de 20 s usado para ajustar, el 98 % de las apariciones de jugadores tiene el equipo correcto y el 0,5 % cae en un track mezclado. Se siguen 16 jugadores por frame; antes, a 960 px, 13.
+- En otro tramo de 20 s que no se usó para ajustar nada, los errores de equipo rondan el 2 % de las apariciones: un jugador rojo, dos petos y un trozo de banquillo tomados por azules.
+
+**Límites.** El portero viste distinto y puede quedar como `otros` o en el equipo de color más parecido. Un jugador conserva su ID unos segundos, no todo el partido: `unir_tracks.py` une trozos cuando no hay duda y añade `jugador_id`, pero para tener datos por jugador hará falta leer dorsales. Las distancias y velocidades de `_tracks.csv` y `_jugadores.csv` están infladas por el error de posición (a gente sentada en el banquillo le salen 30-60 m por minuto), por eso no aparecen en el informe.
 
 ## Posesión y pases
 
-1. **Quién tiene el balón.** En cada frame, el jugador con el balón junto a los pies (a menos de media altura de su cuerpo, medido en la imagen) y claramente más cerca que el segundo. Se mide en la imagen y no en metros porque la distancia balón-jugador en metros salía muy ruidosa (mediana de 2,6 m) y se dispara cuando el balón va por el aire. Un control cuenta si dura al menos 0,2 s.
-2. **Qué pasó entre dos controles.** Si el balón pasa a un compañero, es un pase; si pasa a un rival, una pérdida (y una recuperación para el otro equipo). Se descartan:
+1. **Quién tiene el balón.** En cada frame, el jugador con el balón junto a los pies (a menos de media altura de su cuerpo, medido en la imagen) y claramente más cerca que el segundo. Se mide en la imagen y no en metros porque la distancia balón-jugador en metros salía muy ruidosa (mediana de 2,6 m) y se dispara cuando el balón va por el aire. Un balón más alto que las rodillas no cuenta: va en las manos o por el aire. Tampoco cuenta si está muy por debajo de los pies (varios metros por delante) o si un rival tapa al jugador.
+2. **Si lo ha tocado.** Pasar cerca no es tocar: un control solo cuenta si la velocidad del balón cambia, medida en metros justo antes y justo después. Si no se puede medir, se exige que lo tenga al menos 0,3 s. Además, el balón debe haberse visto con confianza de 0,5 o más al menos una vez, lo que descarta botas y luces. Ese umbral está pensado para el detector afinado; con el de COCO se pierden más toques.
+3. **Qué pasó entre dos controles.** Si el balón pasa a un compañero, es un pase; si pasa a un rival, una pérdida (y una recuperación para el otro equipo). Se descartan:
+   - todo lo que ocurre con el juego parado (faltas, goles, saques), que se nota en que la mayoría de los jugadores camina;
+   - los pases en los que nunca se vio a la vez a pasador y receptor, separados al menos 3 m;
    - los cambios entre compañeros a menos de 3 m, que suelen ser el mismo jugador con otro ID;
-   - los cambios a un rival pegado que conserva el balón menos de 0,5 s, que son forcejeos;
-   - los cambios que exigirían un balón a más de 30 m/s;
+   - los cambios a un rival pegado que conserva el balón menos de 0,5 s y no lo sigue un compañero, que son forcejeos;
+   - los cambios que exigirían un balón a más de 30 m/s, si no se le vio todo el rato;
    - los huecos de más de 1 s en los que casi no se ve el balón;
    - las personas cortadas por el borde inferior de la imagen (público en primer plano).
-3. **Posesión.** El tiempo desde que un equipo controla el balón hasta que lo controla el otro.
+4. **Posesión.** El tiempo desde que un equipo controla el balón hasta que lo controla el otro.
 
-Revisión a ojo en un tramo de 60 s: 5 eventos (2 pases, 3 pérdidas); 3 son claramente correctos y 2 plausibles (despejes largos que recoge el rival). Antes de los últimos filtros salía además un falso positivo: una espectadora en primer plano. El sistema es conservador: solo asigna el balón en el 15-30 % de los frames y se pierde los pases que no llegan a nadie visible. Por eso los totales sirven para comparar equipos y tramos, pero aún no son un recuento completo del partido.
+Revisión a ojo de los eventos, siguiendo cada jugada fotograma a fotograma (con el detector de balón afinado):
+
+| Tramo | Eventos | Correctos | ¿Se usó para ajustar las reglas? |
+|---|---|---|---|
+| 5 minutos | 7 | 7 | Sí |
+| 2 minutos (A) | 1 | 0 | Se miró durante el ajuste |
+| 2 minutos (B) | 3 | 3 | Sí, tras una primera prueba a ciegas con 1 correcto de 2 |
+| 2,5 minutos (C) | 1 | 1 | No |
+| 51 minutos: 16 al azar de los 27 fuera de los tramos anteriores | 16 | 11 (4 dudosos, 1 falso) | No |
+
+Con las reglas anteriores, en el tramo de 5 minutos salían 12 eventos y solo unos 5 eran correctos: se contaban como pérdidas los pases que rodaban junto a un rival. La última fila es la más representativa; las demás son muestras muy pequeñas.
+
+**El sistema se deja la mayoría de los pases.** Prefiere callar a inventar: en los 51 minutos localiza el balón el 45 % del tiempo y solo en el 12 % hay un jugador claro con él (42 pases y pérdidas en total). Los pases y robos del informe son ejemplos vistos con claridad, no un recuento, y con tramos cortos la posesión es orientativa.
 
