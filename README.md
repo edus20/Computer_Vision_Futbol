@@ -35,6 +35,7 @@ Computer_Vision_Futbol/
 │   ├── unir_tracks.py        Une los trozos de track del mismo jugador (jugador_id)
 │   ├── eventos.py            Posesión, pases y pérdidas
 │   ├── informe.py            Informe del partido con gráficos (HTML y PDF)
+│   ├── desglose.py           Dónde se jugó, quién empujó y llegadas al área (datos del informe)
 │   ├── estadisticas.py       Distancia y velocidades a partir de posiciones en metros
 │   ├── etiquetar_balon.py    Página local para marcar el balón en imágenes del partido
 │   └── entrenar_balon.py     Afina el detector de balón con esas imágenes y lo compara con COCO
@@ -205,4 +206,13 @@ Revisión a ojo de los eventos, siguiendo cada jugada fotograma a fotograma (con
 Con las reglas anteriores, en el tramo de 5 minutos salían 12 eventos y solo unos 5 eran correctos: se contaban como pérdidas los pases que rodaban junto a un rival. La última fila es la más representativa; las demás son muestras muy pequeñas.
 
 **El sistema se deja la mayoría de los pases.** Prefiere callar a inventar: en los 51 minutos localiza el balón el 45 % del tiempo y solo en el 12 % hay un jugador claro con él (42 pases y pérdidas en total). Los pases y robos del informe son ejemplos vistos con claridad, no un recuento, y con tramos cortos la posesión es orientativa.
+
+## Informe: dónde se jugó
+
+El balón solo se localiza parte del tiempo, pero los jugadores se ven casi siempre. `desglose.py` usa la mediana de sus posiciones como zona de juego y de ahí salen el empuje minuto a minuto, los tramos y los tercios. Descarta el juego parado. En el partido de 51 minutos, en los instantes con balón detectado con seguridad, la zona estimada coincide con el tercio del balón el 82 % de las veces (diferencia mediana de 6,7 m).
+
+- **Hacia dónde ataca cada equipo.** Se usa lo indicado en la aplicación o en `--ataca0`. Si falta, se deduce: cada equipo está, de media, más cerca de la portería que defiende. Supone que no cambian de campo dentro del vídeo.
+- **Portero con ropa parecida a la del rival.** Quien pasa casi todo su tiempo en la portería que ataca su supuesto equipo es en realidad el portero contrario: se pasa a `otros` para que no cuente.
+- **Llegadas al área.** Veces que se vio el balón dentro del área con algún atacante también dentro, sin contar el juego parado. Es un mínimo: faltan las que tuvieron el balón tapado. De las 17 de ese partido se miró una imagen de cada una y en todas el balón estaba en el área; no se ha comprobado cuántas faltan.
+- **Pases y robos por dirección y zona.** Salen solo de las jugadas vistas con claridad, que son pocas.
 

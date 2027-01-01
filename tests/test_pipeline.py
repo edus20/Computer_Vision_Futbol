@@ -11,6 +11,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
@@ -20,6 +21,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import app
+import desglose
 import entrenar_balon
 import etiquetar_balon
 import informe
@@ -178,6 +180,71 @@ class Informe(unittest.TestCase):
             self.assertIn("&lt;b&gt;A", html)
             self.assertNotIn("<b>A", html)
             self.assertNotIn('class="pos"', html)  # con 5 s de datos no se afirma quién dominó
+
+
+class Desglose(unittest.TestCase):
+    """Un campo de 105 x 68 en el que el equipo 0 defiende la derecha, así que ataca hacia la izquierda."""
+
+    def partido(self, x0=65, x1=45, n=300, portero=EQUIPOS[0]):
+        def frame():
+            v = [(j, EQUIPOS[0], None, (x0 + j, 20 + 5 * j)) for j in range(5)]
+            v += [(10 + j, EQUIPOS[1], None, (x1 + j, 20 + 5 * j)) for j in range(5)]
+            return v + [(99, portero, None, (4, 34))]  # el portero del equipo 1, con la ropa parecida a la del 0
+        return {f: frame() for f in range(n)}
+
+    def test_portero_con_ropa_del_rival(self):
+        j = self.partido()
+        self.assertEqual(desglose.ataque_inferido(j), "izq")
+        limpio = desglose.quitar_porteros(j, "izq", 105, 68)
+        self.assertEqual({e for p, e, *_ in limpio[0] if p == 99}, {"otros"})
+        self.assertEqual(sum(e in EQUIPOS for _, e, *_ in limpio[0]), 10)
+        # Un atacante que solo pasa un momento por allí sigue en su equipo
+        j = {f: [q for q in v if q[0] != 99 or f < 5] for f, v in self.partido().items()}
+        self.assertEqual(desglose.quitar_porteros(j, "izq", 105, 68), j)
+
+    def test_sin_direccion_clara_no_se_inventa(self):
+        self.assertIsNone(desglose.ataque_inferido(self.partido(x0=50, x1=50, portero="otros")))
+        self.assertIsNone(desglose.ataque_inferido({}))
+        self.assertEqual(desglose.llegadas({}, {0: (5, 34, 0.9)}, lambda f: False, 30, 1, None, 105, 68), [])
+
+    def test_zona_empuje_y_racha(self):
+        z = desglose.zona_de_juego(self.partido(x0=20, x1=20, portero="otros"), lambda f: f >= 240, 30, 0, 10)
+        self.assertEqual(z, [22.0] * 8 + [None] * 2)
+        self.assertIsNone(desglose.tercios_de_juego(z, 105))  # 8 segundos no bastan
+        np.testing.assert_allclose(desglose.tercios_de_juego([10] * 30 + [50] * 60 + [100] * 30, 105), [0.25, 0.5, 0.25])
+        self.assertEqual(desglose.empuje([62.5] * 4 + [None] * 4, 105, 4), [10.0, None])
+        self.assertEqual(desglose.mejor_racha([1, 1, None, 1, 1, 1, -1], 1), (3, 5))
+        self.assertIsNone(desglose.mejor_racha([1, 1, -1], -1))
+
+    def test_llegadas_al_area(self):
+        fuera, dentro = self.partido(x1=30, portero="otros"), self.partido(x0=12, x1=12, portero="otros")
+        balon = {f: (8, 34, 0.9) for f in (*range(0, 30), *range(60, 90))}
+        ver = lambda j, parado=False: desglose.llegadas(j, balon, lambda f: parado, 30, 1, "izq", 105, 68)
+        self.assertEqual([(q["t"], q["lado"]) for q in ver(dentro)], [(0, "izq")])  # separadas 1 s: es la misma
+        self.assertEqual(ver(fuera), [])  # balón en el área sin atacantes: saque de puerta
+        self.assertEqual(ver(dentro, parado=True), [])
+
+    def test_sentido_y_zona_segun_a_donde_ataca(self):
+        self.assertEqual([desglose.sentido((50, 30), p, True) for p in ((70, 35), (30, 35), (52, 60))], ["adelante", "atras", "lateral"])
+        self.assertEqual(desglose.sentido((50, 30), (70, 35), False), "atras")
+        self.assertEqual([desglose.zona_propia(x, 105, True) for x in (0, 50, 105)], [0, 1, 2])
+        self.assertEqual(desglose.zona_propia(5, 105, False), 2)
+
+    def test_informe_con_y_sin_desglose(self):
+        ev = dict(f0=300, f1=330, tipo="pase", equipo_de=EQUIPOS[0], equipo_a=EQUIPOS[0], origen=[60, 30], destino=[40, 30], distancia_m=20.0)
+        d = dict(meta=dict(fps=30), L=105, A=68, evs=[ev, dict(ev, f0=900, tipo="gol")], tramos=[[EQUIPOS[0], 1, 9]], ataca0="izq",
+                 zona=[20.0] * 1500 + [None] * 300, llegadas=[dict(t=40, fin=42, lado="izq")], calor={e: np.full((17, 21), 0.1) for e in EQUIPOS},
+                 tercio={e: np.ones(3) for e in EQUIPOS}, cuenta={e: Counter(pases=1) for e in EQUIPOS}, metros=dict.fromkeys(EQUIPOS, [20.0]),
+                 pos_s=dict.fromkeys(EQUIPOS, 90), pct=dict.fromkeys(EQUIPOS, 50), larga=dict.fromkeys(EQUIPOS, 8), t0=0, t1=1800,
+                 calidad=dict(calibrado=1, balon=1, asignado=1, visibles=dict.fromkeys(EQUIPOS, 6)))
+        ver = lambda **k: informe.pagina({**d, **k}, dict(zip(EQUIPOS, ("<b>A", "B"))), [informe.TONOS["rojo"], informe.TONOS["azul"]], "T")
+        html = ver()
+        self.assertNotIn("<b>A", html)
+        for t in ("&lt;b&gt;A jugó más cerca del área rival", "Quién empujó en cada momento", "Tramo a tramo", "Gol de", "Hacia dónde pasó", "Para volver a ver"):
+            self.assertIn(t, html)
+        html = ver(ataca0=None, llegadas=[])  # sin saber hacia dónde ataca cada uno, no se habla de ataque ni defensa
+        for t in ("Quién empujó en cada momento", "Tramo a tramo", "Hacia dónde pasó", "tercio de ataque"):
+            self.assertNotIn(t, html)
 
 
 class Etiquetado(unittest.TestCase):

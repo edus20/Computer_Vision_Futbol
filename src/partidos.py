@@ -100,10 +100,10 @@ def datos_informe(nombre):
     """informe.calcular, guardado en disco: leer las tablas de un partido entero lleva unos 20 s."""
     origen = [informe.CSV_DIR / f"{nombre}_{s}.csv" for s in ("detecciones", "ball_trajectory")]
     guardado = informe.CSV_DIR / f"{nombre}_informe.json"
-    if not guardado.exists() or guardado.stat().st_mtime < max(o.stat().st_mtime for o in origen if o.exists()):
-        d = informe.calcular(nombre)
-        guardado.write_text(json.dumps(d, default=lambda o: o.tolist()), encoding="utf-8")
-    d = json.loads(guardado.read_text(encoding="utf-8"))
+    d = json.loads(guardado.read_text(encoding="utf-8")) if guardado.exists() else {}
+    if d.get("version") != informe.VERSION or guardado.stat().st_mtime < max(o.stat().st_mtime for o in origen if o.exists()):
+        guardado.write_text(json.dumps(informe.calcular(nombre), default=lambda o: o.tolist()), encoding="utf-8")
+        d = json.loads(guardado.read_text(encoding="utf-8"))
     for k in ("calor", "tercio"):
         d[k] = {e: np.array(v, float) for e, v in d[k].items()}
     return d

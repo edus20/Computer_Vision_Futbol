@@ -392,9 +392,14 @@ def render(video, out_video, jugadores, balon, poseedor, ctrl, evs, fps, ancho=1
     cap.release()
 
 
-def analizar(det_path, tray_path, radio=0.5, ventaja=0.15, min_control_s=0.1, max_vuelo_s=4.0, min_pase_m=3.0):
-    """Lee las tablas y devuelve (jugadores, fps, balon, poseedor, controles, eventos)."""
+def analizar(det_path, tray_path, radio=0.5, ventaja=0.15, min_control_s=0.1, max_vuelo_s=4.0, min_pase_m=3.0, ajustar=None):
+    """Lee las tablas y devuelve (jugadores, fps, balon, poseedor, controles, eventos).
+
+    ajustar: función jugadores -> jugadores para corregirlos antes de usarlos.
+    """
     jugadores, fps = leer_jugadores(det_path)
+    if ajustar:
+        jugadores = ajustar(jugadores)
     balon = leer_balon(tray_path)
     poseedor = poseedor_por_frame(jugadores, balon, radio, ventaja)
     parado = juego_parado(jugadores, fps)
